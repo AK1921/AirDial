@@ -1,0 +1,529 @@
+import React, { useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  CheckCheck,
+  Clock,
+  Copy,
+  Download,
+  FileText,
+  Forward,
+  MessageSquare,
+  Paperclip,
+  Phone,
+  Reply,
+  Search,
+  Send,
+  Smile,
+  Video,
+  X,
+} from 'lucide-react';
+import { ContactItem, MessageAttachment, MessageItem, MessageReplyTo } from '../types/vmn';
+
+const STICKERS = [
+  { id: 'wave', emoji: '👋', label: 'Hey!' },
+  { id: 'thumbs', emoji: '👍', label: 'Sounds good' },
+  { id: 'rocket', emoji: '🚀', label: 'Mesh Ready' },
+  { id: 'party', emoji: '🎉', label: 'Awesome!' },
+  { id: 'lock', emoji: '🔐', label: 'Encrypted' },
+  { id: 'heart', emoji: '💜', label: 'Thanks' },
+  { id: 'call', emoji: '📞', label: 'Call me' },
+  { id: 'fire', emoji: '🔥', label: 'On fire' },
+];
+
+const QUICK_EMOJIS = ['😀', '😂', '🙏', '❤️', '🔥', '👍', '🎉', '✨', '👌', '😎'];
+
+interface ChatPanelProps {
+  myVmnId: string;
+  conversations: any[];
+  contacts: ContactItem[];
+  activeChatPeer: string;
+  messages: MessageItem[];
+  onSelectPeer: (vmnId: string) => void;
+  onStartCall: (vmnId: string, type: 'audio' | 'video') => void;
+  onSendMessage: (opts: {
+    text: string;
+    messageType?: MessageItem['messageType'];
+    attachment?: MessageAttachment;
+    replyTo?: MessageReplyTo;
+    forwardedFrom?: string;
+    targetPeerVmnId?: string;
+  }) => Promise<void>;
+  onNotify: (msg: string) => void;
+}
+
+export const ChatPanel: React.FC<ChatPanelProps> = ({
+  myVmnId,
+  conversations,
+  contacts,
+  activeChatPeer,
+  messages,
+  onSelectPeer,
+  onStartCall,
+  onSendMessage,
+  onNotify,
+}) => {
+  const [searchTerm, setSearchTerm] = useState('');
+  const [draft, setDraft] = useState('');
+  const [replyTo, setReplyTo] = useState<MessageReplyTo | null>(null);
+  const [showStickers, setShowStickers] = useState(false);
+  const [forwardMsg, setForwardMsg] = useState<MessageItem | null>(null);
+  const [forwardTarget, setForwardTarget] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const filteredConversations = conversations.filter((c) =>
+    c.peerVmnId.toLowerCase().includes(searchTerm.trim().toLowerCase())
+  );
+
+  const handleSend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeChatPeer || !draft.trim()) return;
+    const text = draft.trim();
+    const reply = replyTo || undefined;
+    setDraft('');
+    setReplyTo(null);
+    await onSendMessage({ text, messageType: 'text', replyTo: reply });
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activeChatPeer) return;
+    if (file.size > 5 * 1024 * 1024) {
+      onNotify('Attachment limit is 5 MB per file.');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const dataUrl = String(reader.result || '');
+      await onSendMessage({
+        text: file.name,
+        messageType: 'attachment',
+        attachment: {
+          fileName: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          sizeBytes: file.size,
+          dataUrl,
+        },
+        replyTo: replyTo || undefined,
+      });
+      setReplyTo(null);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSendSticker = async (sticker: { emoji: string; label: string }) => {
+    if (!activeChatPeer) return;
+    setShowStickers(false);
+    await onSendMessage({
+      text: `${sticker.emoji} ${sticker.label}`,
+      messageType: 'sticker',
+      replyTo: replyTo || undefined,
+    });
+    setReplyTo(null);
+  };
+
+  const renderStatusTick = (status: MessageItem['status']) => {
+    if (status === 'read') return <CheckCheck size={13} color="#38bdf8" />;
+    if (status === 'delivered') return <CheckCheck size={13} />;
+    if (status === 'sent') return <Check size={13} />;
+    return <Clock size={12} />;
+  };
+
+  return (
+    <div className={`vmn-chat-layout ${activeChatPeer ? 'has-peer' : 'no-peer'}`}>
+      {/* Left Conversation List */}
+      <div className="vmn-card vmn-chat-list">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+          <h3 style={{ margin: 0, fontSize: 16 }}>Chats</h3>
+          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Unlimited 1:1</span>
+        </div>
+
+        <div style={{ position: 'relative', marginBottom: 10 }}>
+          <Search
+            size={14}
+            style={{
+              position: 'absolute',
+              left: 11,
+              top: '50%',
+              transform: 'translateY(-50%)',
+              color: 'var(--text-muted)',
+            }}
+          />
+          <input
+            className="vmn-input"
+            style={{ paddingLeft: 32 }}
+            placeholder="Search or enter AIR-XXXX-XXXX"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            onKeyDown={(e) => {
+              const up = searchTerm.trim().toUpperCase();
+              if (e.key === 'Enter' && (up.startsWith('AIR-') || up.startsWith('VMN-'))) {
+                onSelectPeer(up);
+              }
+            }}
+          />
+        </div>
+
+        <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
+          {(searchTerm.trim().toUpperCase().startsWith('AIR-') ||
+            searchTerm.trim().toUpperCase().startsWith('VMN-')) && (
+            <button
+              type="button"
+              className="vmn-nav-btn active"
+              onClick={() => onSelectPeer(searchTerm.trim().toUpperCase())}
+            >
+              <MessageSquare size={15} />
+              <span>Chat with {searchTerm.trim().toUpperCase()}</span>
+            </button>
+          )}
+
+          {filteredConversations.map((c) => (
+            <button
+              key={c.conversationId}
+              type="button"
+              className={`vmn-nav-btn ${activeChatPeer === c.peerVmnId ? 'active' : ''}`}
+              onClick={() => onSelectPeer(c.peerVmnId)}
+            >
+              <div className="vmn-avatar-sm">{c.peerVmnId.slice(4, 6)}</div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontWeight: 600, fontSize: 13 }}>{c.peerVmnId}</div>
+                <div
+                  style={{
+                    fontSize: 11,
+                    color: 'var(--text-muted)',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {c.lastMessage?.encryptedPayload || 'Open conversation'}
+                </div>
+              </div>
+              {c.unreadCount > 0 && <span className="vmn-badge">{c.unreadCount}</span>}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Right Active Chat Thread */}
+      <div className="vmn-card vmn-chat-thread">
+        <div className="vmn-chat-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            {activeChatPeer && (
+              <button
+                type="button"
+                className="vmn-btn vmn-mobile-only"
+                style={{ padding: '6px 8px' }}
+                onClick={() => onSelectPeer('')}
+                title="Back to chats"
+              >
+                <ArrowLeft size={16} />
+              </button>
+            )}
+            <div className="vmn-avatar-sm">
+              {activeChatPeer ? activeChatPeer.slice(4, 6) : 'VM'}
+            </div>
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 14 }}>
+                {activeChatPeer || 'Select a conversation'}
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                {activeChatPeer ? 'Offline-first · Attachments, Stickers & Reply' : 'Enter an AirDial ID on the left'}
+              </div>
+            </div>
+          </div>
+
+          {activeChatPeer && (
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                type="button"
+                className="vmn-btn"
+                onClick={() => onStartCall(activeChatPeer, 'audio')}
+                title="Audio Call"
+              >
+                <Phone size={15} />
+              </button>
+              <button
+                type="button"
+                className="vmn-btn vmn-btn-primary"
+                onClick={() => onStartCall(activeChatPeer, 'video')}
+                title="Video Call"
+              >
+                <Video size={15} />
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="vmn-chat-messages">
+          {messages.map((m) => {
+            const mine = m.senderVmnId === myVmnId;
+            const isImg = m.attachment?.mimeType?.startsWith('image/');
+            return (
+              <div
+                key={m.messageId}
+                className={`vmn-bubble ${mine ? 'mine' : 'theirs'}`}
+              >
+                {m.forwardedFrom && (
+                  <div style={{ fontSize: 10, opacity: 0.78, marginBottom: 4, fontStyle: 'italic' }}>
+                    ↪ Forwarded
+                  </div>
+                )}
+
+                {m.replyTo && (
+                  <div className="vmn-reply-quote">
+                    <div style={{ fontWeight: 700, fontSize: 10 }}>{m.replyTo.senderVmnId}</div>
+                    <div style={{ fontSize: 11, opacity: 0.85 }}>{m.replyTo.preview}</div>
+                  </div>
+                )}
+
+                {m.messageType === 'sticker' ? (
+                  <div style={{ fontSize: 34, lineHeight: 1.2, padding: '4px 0' }}>
+                    {m.encryptedPayload}
+                  </div>
+                ) : m.messageType === 'attachment' && m.attachment ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {isImg && (
+                      <img
+                        src={m.attachment.dataUrl}
+                        alt={m.attachment.fileName}
+                        style={{ maxWidth: 240, maxHeight: 220, borderRadius: 10, objectFit: 'cover' }}
+                      />
+                    )}
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        padding: '8px 10px',
+                        borderRadius: 10,
+                        background: 'rgba(0,0,0,0.2)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                        <FileText size={16} />
+                        <div style={{ minWidth: 0 }}>
+                          <div
+                            style={{
+                              fontSize: 12,
+                              fontWeight: 600,
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              maxWidth: 170,
+                            }}
+                          >
+                            {m.attachment.fileName}
+                          </div>
+                          <div style={{ fontSize: 10, opacity: 0.75 }}>
+                            {(m.attachment.sizeBytes / 1024).toFixed(1)} KB
+                          </div>
+                        </div>
+                      </div>
+                      <a
+                        href={m.attachment.dataUrl}
+                        download={m.attachment.fileName}
+                        className="vmn-btn"
+                        style={{ padding: '5px 8px', fontSize: 11 }}
+                        title="Download file"
+                      >
+                        <Download size={13} />
+                      </a>
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                    {m.encryptedPayload}
+                  </div>
+                )}
+
+                <div className="vmn-bubble-meta">
+                  <span>{new Date(m.clientCreatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                  {mine && renderStatusTick(m.status)}
+                  <button
+                    type="button"
+                    className="vmn-msg-action"
+                    title="Reply"
+                    onClick={() =>
+                      setReplyTo({
+                        messageId: m.messageId,
+                        senderVmnId: m.senderVmnId,
+                        preview: m.encryptedPayload.slice(0, 60),
+                      })
+                    }
+                  >
+                    <Reply size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    className="vmn-msg-action"
+                    title="Forward"
+                    onClick={() => setForwardMsg(m)}
+                  >
+                    <Forward size={11} />
+                  </button>
+                  {m.messageType === 'text' && (
+                    <button
+                      type="button"
+                      className="vmn-msg-action"
+                      title="Copy"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(m.encryptedPayload);
+                        onNotify('Copied message');
+                      }}
+                    >
+                      <Copy size={11} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Sticker & Emoji Tray */}
+        {showStickers && (
+          <div className="vmn-sticker-tray">
+            <div style={{ display: 'flex', gap: 6, marginBottom: 8, flexWrap: 'wrap' }}>
+              {QUICK_EMOJIS.map((em) => (
+                <button
+                  key={em}
+                  type="button"
+                  className="vmn-btn"
+                  style={{ padding: '4px 8px', fontSize: 16 }}
+                  onClick={() => setDraft((d) => d + em)}
+                >
+                  {em}
+                </button>
+              ))}
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {STICKERS.map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  className="vmn-btn"
+                  style={{ padding: '6px 10px', fontSize: 13 }}
+                  onClick={() => handleSendSticker(st)}
+                >
+                  <span style={{ fontSize: 18 }}>{st.emoji}</span> {st.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Reply Banner */}
+        {replyTo && (
+          <div className="vmn-reply-banner">
+            <div>
+              <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--primary)' }}>
+                Replying to {replyTo.senderVmnId}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{replyTo.preview}</div>
+            </div>
+            <button type="button" className="vmn-btn" style={{ padding: 4 }} onClick={() => setReplyTo(null)}>
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
+        {/* Composer */}
+        <form onSubmit={handleSend} style={{ display: 'flex', gap: 8, paddingTop: 10, alignItems: 'center' }}>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,.doc,.docx,.txt,.zip,image/*,audio/*,video/*"
+            style={{ display: 'none' }}
+            onChange={handleFileChange}
+          />
+          <button
+            type="button"
+            className="vmn-btn"
+            disabled={!activeChatPeer}
+            onClick={() => fileInputRef.current?.click()}
+            title="Attach PDF, Image, or Document (max 5 MB)"
+          >
+            <Paperclip size={16} />
+          </button>
+          <button
+            type="button"
+            className="vmn-btn"
+            disabled={!activeChatPeer}
+            onClick={() => setShowStickers((s) => !s)}
+            title="Stickers & Emoji"
+          >
+            <Smile size={16} />
+          </button>
+          <input
+            className="vmn-input"
+            placeholder="Type a message..."
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            disabled={!activeChatPeer}
+          />
+          <button type="submit" className="vmn-btn vmn-btn-primary" disabled={!activeChatPeer}>
+            <Send size={15} />
+          </button>
+        </form>
+      </div>
+
+      {/* Forward Modal */}
+      {forwardMsg && (
+        <div className="vmn-modal-backdrop" onClick={() => setForwardMsg(null)}>
+          <div className="vmn-card" style={{ width: '100%', maxWidth: 380 }} onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ marginTop: 0, fontSize: 16 }}>Forward Message</h3>
+            <input
+              className="vmn-input"
+              placeholder="Enter target AIR-XXXX-XXXX"
+              value={forwardTarget}
+              onChange={(e) => setForwardTarget(e.target.value.toUpperCase())}
+            />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, margin: '10px 0', maxHeight: 160, overflowY: 'auto' }}>
+              {contacts
+                .filter((c) => c.status === 'accepted')
+                .map((c) => (
+                  <button
+                    key={c.contactVmnId}
+                    type="button"
+                    className="vmn-nav-btn"
+                    onClick={() => setForwardTarget(c.contactVmnId)}
+                  >
+                    {c.peer?.displayName || c.contactVmnId} ({c.contactVmnId})
+                  </button>
+                ))}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="vmn-btn" onClick={() => setForwardMsg(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="vmn-btn vmn-btn-primary"
+                disabled={!forwardTarget.trim()}
+                onClick={async () => {
+                  await onSendMessage({
+                    text: forwardMsg.encryptedPayload,
+                    messageType: forwardMsg.messageType,
+                    attachment: forwardMsg.attachment,
+                    forwardedFrom: forwardMsg.senderVmnId,
+                    targetPeerVmnId: forwardTarget.trim(),
+                  });
+                  onNotify(`Forwarded to ${forwardTarget.trim()}`);
+                  setForwardMsg(null);
+                  setForwardTarget('');
+                }}
+              >
+                Send Forward
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+

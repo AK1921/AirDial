@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="vmnGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7c3aed" />
+      <stop offset="100%" stop-color="#3b82f6" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#vmnGrad)" />
+  <path
+    d="M21.8 18.5c1.1-1.1 2.9-1.1 4 0l4.3 4.3c1.1 1.1 1.1 2.9 0 4l-2.4 2.4c1.6 3 4.1 5.5 7.1 7.1l2.4-2.4c1.1-1.1 2.9-1.1 4 0l4.3 4.3c1.1 1.1 1.1 2.9 0 4l-2.1 2.1c-2.3 2.3-5.8 3-8.8 1.6-7.8-3.6-14.1-9.9-17.7-17.7-1.4-3-.7-6.5 1.6-8.8l3.3-3.9z"
+    fill="#ffffff"
+  />
+  <path
+    d="M37 17a10 10 0 0 1 10 10M37 22a5 5 0 0 1 5 5"
+    fill="none"
+    stroke="#ffffff"
+    stroke-width="3"
+    stroke-linecap="round"
+  />
+</svg>
+
