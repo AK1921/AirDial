@@ -18,6 +18,10 @@ import {
   isAndroidNative,
   isWebBluetoothSupported,
 } from './capacitorBridge';
+import {
+  computeRotatingEphemeralId,
+  getOrCreateLocalIdentity,
+} from './localIdentity';
 
 export const VMN_BT_SERVICE_UUID = '8a4d2c10-6b1a-4b88-9c33-112233445566';
 export const VMN_BT_CHAR_HANDSHAKE = '8a4d2c11-6b1a-4b88-9c33-112233445566';
@@ -501,9 +505,8 @@ export class VmnBluetoothManager {
   private webDeviceCache = new Map<string, BluetoothDeviceLike>();
 
   async startAdvertising(): Promise<void> {
-    if (!this.localUser) {
-      throw new Error('Sign in to VMN before advertising your device.');
-    }
+    const identity = await getOrCreateLocalIdentity();
+    const ephemeralId = await computeRotatingEphemeralId(identity.fingerprint);
     const hs = await this.buildLocalHandshakeString();
 
     if (isAndroidNative()) {
@@ -513,7 +516,7 @@ export class VmnBluetoothManager {
         throw new Error(perm.reason || 'Bluetooth advertise permission denied');
       }
       await VmnBluetoothNative.startAdvertising({
-        username: this.localUser.username,
+        ephemeralId,
         handshakePayload: hs,
       });
       this.advertising = true;
@@ -525,7 +528,7 @@ export class VmnBluetoothManager {
       this.bridgeWs.send(
         JSON.stringify({
           type: 'startAdvertising',
-          username: this.localUser.username,
+          ephemeralId,
           handshakePayload: hs,
         })
       );

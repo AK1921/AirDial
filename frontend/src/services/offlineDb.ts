@@ -31,6 +31,24 @@ function getDb() {
 export async function saveLocalMessage(msg: MessageItem): Promise<void> {
   const db = await getDb();
   await db.put('messages', msg);
+  await pruneOldOfflineMessages(db);
+}
+
+async function pruneOldOfflineMessages(db: IDBPDatabase, maxStored = 2000): Promise<void> {
+  try {
+    const count = await db.count('messages');
+    if (count <= maxStored) return;
+    const all = (await db.getAll('messages')) as MessageItem[];
+    const prunable = all
+      .filter((m) => m.status !== 'pending' && m.status !== 'queued')
+      .sort((a, b) => a.clientCreatedAt.localeCompare(b.clientCreatedAt));
+    const toDelete = count - maxStored;
+    for (let i = 0; i < Math.min(toDelete, prunable.length); i++) {
+      await db.delete('messages', prunable[i].messageId);
+    }
+  } catch {
+    // Non-fatal cleanup error
+  }
 }
 
 export async function getConversationMessages(conversationId: string): Promise<MessageItem[]> {

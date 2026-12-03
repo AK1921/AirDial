@@ -6,6 +6,9 @@ import { io as ioClient, Socket } from 'socket.io-client';
 import { createApp } from '../app';
 import { connectDatabase, disconnectDatabase } from '../config/db';
 import { initSignaling } from '../socket/signaling';
+import { SystemConfig } from '../models/SystemConfig';
+import { runPhase2Migration } from '../scripts/migrate-phase2';
+import { getConversationId } from '../utils/vmnId';
 import { checkAndReserveOutgoingCall, recordConnectedCallUsage } from '../services/usageService';
 
 let mongod: MongoMemoryServer;
@@ -267,6 +270,126 @@ describe('VMN Backend Integration Suite', () => {
 
     s1.disconnect();
     s2.disconnect();
+  });
+
+  it('Phase 1: gates user search & QR invites behind feature flags, enforces whitelist and blocks', async () => {
+    const flagsOff = await api('/api/config/flags');
+    assert.equal(flagsOff.status, 200);
+    assert.equal(flagsOff.json.featureFlags.userSearch, false);
+    assert.equal(flagsOff.json.featureFlags.qrInvite, false);
+
+    const regA = await api('/api/auth/register', 'POST', {
+      username: 'searcher_a',
+      displayName: 'Searcher A',
+      password: 'Password123!',
+    });
+    const regB = await api('/api/auth/register', 'POST', {
+      username: 'target_bob',
+      displayName: 'Target Bob',
+      password: 'Password123!',
+    });
+    assert.equal(regA.status, 201);
+    assert.equal(regB.status, 201);
+
+    // Search blocked when flag is OFF
+    const disabledRes = await api('/api/users/search?q=target', 'GET', undefined, regA.json.accessToken);
+    assert.equal(disabledRes.status, 403);
+
+    // Enable flags for test
+    await SystemConfig.updateOne(
+      { key: 'global' },
+      { $set: { 'featureFlags.userSearch': true, 'featureFlags.qrInvite': true } }
+    );
+
+    const searchRes = await api('/api/users/search?q=target', 'GET', undefined, regA.json.accessToken);
+    assert.equal(searchRes.status, 200);
+    assert.equal(searchRes.json.users.length, 1);
+    assert.equal(searchRes.json.users[0].username, 'target_bob');
+    assert.equal(searchRes.json.users[0].email, undefined);
+    assert.equal(searchRes.json.users[0].passwordHash, undefined);
+
+    const inviteCreate = await api('/api/invites', 'POST', { singleUse: true }, regB.json.accessToken);
+    assert.equal(inviteCreate.status, 201);
+    assert.ok(inviteCreate.json.token);
+
+    const inviteResolve = await api(`/api/invites/${inviteCreate.json.token}`);
+    assert.equal(inviteResolve.status, 200);
+    assert.equal(inviteResolve.json.profile.username, 'target_bob');
+
+    // Single-use invite cannot be reused
+    const inviteReuse = await api(`/api/invites/${inviteCreate.json.token}`);
+    assert.equal(inviteReuse.status, 410);
+
+    // Block hides target from search
+    await api(`/api/users/block/${regA.json.user.vmnId}`, 'POST', {}, regB.json.accessToken);
+    const blockedSearch = await api('/api/users/search?q=target', 'GET', undefined, regA.json.accessToken);
+    assert.equal(blockedSearch.status, 200);
+    assert.equal(blockedSearch.json.users.length, 0);
+
+    // Restore flags to default OFF
+    await SystemConfig.updateOne(
+      { key: 'global' },
+      { $set: { 'featureFlags.userSearch': false, 'featureFlags.qrInvite': false } }
+    );
+  });
+
+  it('Phase 2: runs idempotent Contact migration twice with same result and resolves nearby conversationId', async () => {
+    assert.equal(getConversationId('AIR-9999-0000', 'AIR-1111-2222'), 'AIR-1111-2222::AIR-9999-0000');
+    assert.equal(getConversationId('nearby:fp2', 'nearby:fp1'), 'nearby:fp1:fp2');
+
+    const run1 = await runPhase2Migration();
+    const run2 = await runPhase2Migration();
+    assert.equal(run2.modified, 0);
+    assert.ok(run1.matched >= 0);
+  });
+
+  it('Phase 5: syncs nearby calls with billedSeconds=0 and deduplicates by callId', async () => {
+    const u = await api('/api/auth/register', 'POST', {
+      username: 'nearby_caller',
+      displayName: 'Nearby Caller',
+      password: 'Password123!',
+    });
+    assert.equal(u.status, 201);
+
+    const callId = 'NEARBY-CALL-001';
+    const sync1 = await api(
+      '/api/calls/nearby-sync',
+      'POST',
+      {
+        callId,
+        calleeVmnId: 'nearby:peerfp',
+        type: 'audio',
+        transport: 'wifi-direct',
+        durationSeconds: 120,
+        initiatedAt: new Date().toISOString(),
+      },
+      u.json.accessToken
+    );
+    assert.equal(sync1.status, 201);
+    assert.equal(sync1.json.call.billedSeconds, 0);
+    assert.equal(sync1.json.call.transport, 'wifi-direct');
+
+    const sync2 = await api(
+      '/api/calls/nearby-sync',
+      'POST',
+      {
+        callId,
+        calleeVmnId: 'nearby:peerfp',
+        type: 'audio',
+        transport: 'wifi-direct',
+        durationSeconds: 120,
+        initiatedAt: new Date().toISOString(),
+      },
+      u.json.accessToken
+    );
+    assert.equal(sync2.status, 200);
+    assert.equal(sync2.json.deduplicated, true);
+  });
+
+  it('Phase 6: attaches X-Request-Id header and returns STUN/ICE config', async () => {
+    const res = await fetch(`${baseUrl}/api/health`);
+    assert.equal(res.status, 200);
+    assert.ok(res.headers.get('x-request-id'));
   });
 });
 

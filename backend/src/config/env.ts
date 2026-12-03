@@ -19,6 +19,7 @@ export interface EnvConfig {
   turnUrls: string[];
   turnUsername: string;
   turnCredential: string;
+  turnStaticSecret: string;
   vapidPublicKey: string;
   vapidPrivateKey: string;
   vapidSubject: string;
@@ -74,6 +75,7 @@ export const env: EnvConfig = {
   turnUrls: parseList(process.env.TURN_URLS, []),
   turnUsername: process.env.TURN_USERNAME || '',
   turnCredential: process.env.TURN_CREDENTIAL || '',
+  turnStaticSecret: process.env.TURN_STATIC_SECRET || '',
   vapidPublicKey: process.env.VAPID_PUBLIC_KEY || '',
   vapidPrivateKey: process.env.VAPID_PRIVATE_KEY || '',
   vapidSubject: process.env.VAPID_SUBJECT || 'mailto:admin@vmn.local',

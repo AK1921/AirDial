@@ -1,8 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth';
+import { userSearchLimiter } from '../middleware/rateLimit';
 import { User } from '../models/User';
 import { logAudit } from '../services/auditService';
+import { getSystemConfig } from '../services/configService';
 import { getUserUsageSummary } from '../services/usageService';
 
 const router = Router();
@@ -151,6 +153,86 @@ router.get('/lookup', requireAuth, async (req: AuthenticatedRequest, res) => {
     })),
   });
 });
+
+function escapeRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+router.get('/search', requireAuth, userSearchLimiter, async (req: AuthenticatedRequest, res) => {
+  const config = await getSystemConfig();
+  if (!config.featureFlags?.userSearch) {
+    res.status(403).json({ error: 'User search is currently disabled' });
+    return;
+  }
+
+  const q = String(req.query.q || '').trim().toLowerCase();
+  if (q.length < 3 || q.length > 32) {
+    res.status(400).json({ error: 'Search query must be between 3 and 32 characters' });
+    return;
+  }
+
+  const myVmnId = req.auth!.vmnId;
+  const users = await User.find({
+    username: { $regex: `^${escapeRegex(q)}`, $options: 'i' },
+    isSuspended: false,
+    vmnId: { $ne: myVmnId },
+    blockedVmnIds: { $ne: myVmnId },
+  })
+    .select('vmnId username displayName profileImage')
+    .limit(20)
+    .lean();
+
+  res.json({
+    users: users.map((u) => ({
+      vmnId: u.vmnId,
+      username: u.username,
+      displayName: u.displayName,
+      profileImage: u.profileImage,
+    })),
+  });
+});
+
+router.get(
+  '/by-username/:username',
+  requireAuth,
+  userSearchLimiter,
+  async (req: AuthenticatedRequest, res) => {
+    const config = await getSystemConfig();
+    if (!config.featureFlags?.userSearch) {
+      res.status(403).json({ error: 'User lookup is currently disabled' });
+      return;
+    }
+
+    const username = String(req.params.username || '').trim().toLowerCase();
+    if (username.length < 3 || username.length > 32) {
+      res.status(400).json({ error: 'Invalid username' });
+      return;
+    }
+
+    const myVmnId = req.auth!.vmnId;
+    const user = await User.findOne({
+      username,
+      isSuspended: false,
+      blockedVmnIds: { $ne: myVmnId },
+    })
+      .select('vmnId username displayName profileImage')
+      .lean();
+
+    if (!user) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    res.json({
+      user: {
+        vmnId: user.vmnId,
+        username: user.username,
+        displayName: user.displayName,
+        profileImage: user.profileImage,
+      },
+    });
+  }
+);
 
 router.get('/:vmnId', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = await User.findOne({ vmnId: req.params.vmnId, isSuspended: false }).select(

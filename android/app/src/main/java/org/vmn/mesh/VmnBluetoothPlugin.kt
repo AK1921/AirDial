@@ -29,10 +29,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
@@ -97,19 +99,23 @@ class VmnBluetoothPlugin : Plugin() {
         var rssi: Int? = null,
         var paired: Boolean = false,
         var connected: Boolean = false,
-        var transportMode: String = "ble"
+        var transportMode: String = "ble",
+        var ephemeralId: String? = null,
+        var lastSeenMs: Long = System.currentTimeMillis()
     ) {
         fun toJSObject(): JSObject {
             val obj = JSObject()
             obj.put("id", id)
             obj.put("name", name)
             if (vmnUsername != null) obj.put("vmnUsername", vmnUsername)
+            if (ephemeralId != null) obj.put("ephemeralId", ephemeralId)
             obj.put("deviceType", deviceType)
             if (rssi != null) obj.put("rssi", rssi)
             obj.put("paired", paired)
             obj.put("connected", connected)
             obj.put("transport", "bluetooth")
             obj.put("transportMode", transportMode)
+            obj.put("lastSeen", lastSeenMs)
             return obj
         }
     }
@@ -292,16 +298,29 @@ class VmnBluetoothPlugin : Plugin() {
         bt.startDiscovery()
         isScanning = true
 
-        // Stop scan after durationMs and resolve with deduplicated peers
+        // Stop scan after durationMs and resolve with deduplicated peers (expiring stale >30s)
         mainHandler.postDelayed({
             stopInternalScans(bt)
+            pruneStalePeers()
             val arr = JSArray()
             discoveredPeers.values.forEach { arr.put(it.toJSObject()) }
             val ret = JSObject()
             ret.put("peers", arr)
             notifyListeners("discoveryFinished", ret)
+            notifyListeners("nearbyPeers", ret)
             call.resolve(ret)
         }, durationMs.toLong())
+    }
+
+    private fun pruneStalePeers() {
+        val now = System.currentTimeMillis()
+        val iter = discoveredPeers.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            if (!entry.value.connected && (now - entry.value.lastSeenMs) > 30_000L) {
+                iter.remove()
+            }
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -326,7 +345,7 @@ class VmnBluetoothPlugin : Plugin() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val dev = result.device ?: return
                 val serviceData = result.scanRecord?.getServiceData(VMN_SERVICE_DATA_UUID)
-                val vmnUsername = if (serviceData != null && serviceData.isNotEmpty()) {
+                val advertisedTag = if (serviceData != null && serviceData.isNotEmpty()) {
                     String(serviceData, StandardCharsets.UTF_8).trim().ifEmpty { null }
                 } else {
                     null
@@ -334,8 +353,9 @@ class VmnBluetoothPlugin : Plugin() {
                 val rec = upsertPeer(
                     device = dev,
                     rssi = result.rssi,
-                    vmnUsername = vmnUsername,
-                    transportMode = "ble"
+                    vmnUsername = null,
+                    transportMode = "ble",
+                    ephemeralId = advertisedTag
                 )
                 notifyListeners("peerFound", rec.toJSObject())
             }
@@ -380,7 +400,8 @@ class VmnBluetoothPlugin : Plugin() {
         device: BluetoothDevice,
         rssi: Int?,
         vmnUsername: String?,
-        transportMode: String
+        transportMode: String,
+        ephemeralId: String? = null
     ): DiscoveredPeerRecord {
         val addr = device.address
         val existing = discoveredPeers[addr]
@@ -390,14 +411,17 @@ class VmnBluetoothPlugin : Plugin() {
             gattClients.containsKey(addr) ||
             gattServerDevices.containsKey(addr)
         val devType = classifyDevice(device)
+        val now = System.currentTimeMillis()
 
         if (existing != null) {
             if (!name.startsWith("Unknown device")) existing.name = name
             if (!vmnUsername.isNullOrBlank()) existing.vmnUsername = vmnUsername
+            if (!ephemeralId.isNullOrBlank()) existing.ephemeralId = ephemeralId
             if (rssi != null) existing.rssi = rssi
             existing.paired = paired
             existing.connected = connected
-            if (vmnUsername != null) existing.transportMode = "ble"
+            existing.lastSeenMs = now
+            if (ephemeralId != null || vmnUsername != null) existing.transportMode = "ble"
             return existing
         }
 
@@ -409,7 +433,9 @@ class VmnBluetoothPlugin : Plugin() {
             rssi = rssi,
             paired = paired,
             connected = connected,
-            transportMode = transportMode
+            transportMode = transportMode,
+            ephemeralId = ephemeralId,
+            lastSeenMs = now
         )
         discoveredPeers[addr] = rec
         return rec
@@ -490,10 +516,11 @@ class VmnBluetoothPlugin : Plugin() {
             return
         }
 
-        val username = call.getString("username") ?: ""
+        val ephemeralId = call.getString("ephemeralId") ?: call.getString("username") ?: ""
         localHandshakePayload = call.getString("handshakePayload") ?: "{}"
 
-        // Start GATT Server + RFCOMM Server so both Web Bluetooth & Android peers can connect
+        // Start GATT Server + RFCOMM Server + Foreground Service
+        VmnNearbyService.start(context)
         setupGattServer()
         startRfcommServer()
 
@@ -518,11 +545,11 @@ class VmnBluetoothPlugin : Plugin() {
             .addServiceUuid(ParcelUuid(VMN_SERVICE_UUID))
             .build()
 
-        // Scan response: Device name + public VMN username tag (never tokens/passwords)
+        // Scan response: Device name + rotating 15-min ephemeral ID (never raw username/VMN ID)
         val scanRespBuilder = AdvertiseData.Builder()
             .setIncludeDeviceName(true)
-        if (username.isNotBlank()) {
-            val tagBytes = username.take(12).toByteArray(StandardCharsets.UTF_8)
+        if (ephemeralId.isNotBlank()) {
+            val tagBytes = ephemeralId.take(12).toByteArray(StandardCharsets.UTF_8)
             scanRespBuilder.addServiceData(VMN_SERVICE_DATA_UUID, tagBytes)
         }
         val scanResponse = scanRespBuilder.build()
@@ -532,7 +559,7 @@ class VmnBluetoothPlugin : Plugin() {
                 isAdvertising = true
                 val ret = JSObject()
                 ret.put("advertising", true)
-                ret.put("username", username)
+                ret.put("ephemeralId", ephemeralId)
                 notifyListeners("advertisingStateChanged", ret)
                 call.resolve(ret)
             }
@@ -551,6 +578,7 @@ class VmnBluetoothPlugin : Plugin() {
     fun stopAdvertising(call: PluginCall) {
         stopBleAdvertisingOnly()
         stopRfcommServer()
+        VmnNearbyService.stop(context)
         val ret = JSObject()
         ret.put("advertising", false)
         notifyListeners("advertisingStateChanged", ret)
@@ -1033,6 +1061,49 @@ class VmnBluetoothPlugin : Plugin() {
             "Experimental Bluetooth Classic voice transport is unverified on this device; use Wi-Fi Direct or WebRTC for voice."
         )
         call.resolve(ret)
+    }
+
+    @SuppressLint("MissingPermission")
+    @PluginMethod
+    fun openBluetoothEnablePrompt(call: PluginCall) {
+        try {
+            val intent = Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            call.resolve(JSObject().put("opened", true))
+        } catch (e: Exception) {
+            call.reject("Could not open Bluetooth enable prompt: ${e.message}")
+        }
+    }
+
+    @PluginMethod
+    fun openWifiSettings(call: PluginCall) {
+        try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                Intent(Settings.Panel.ACTION_WIFI)
+            } else {
+                Intent(Settings.ACTION_WIFI_SETTINGS)
+            }.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            context.startActivity(intent)
+            call.resolve(JSObject().put("opened", true))
+        } catch (e: Exception) {
+            call.reject("Could not open Wi-Fi settings: ${e.message}")
+        }
+    }
+
+    @PluginMethod
+    fun openAppSettings(call: PluginCall) {
+        try {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            call.resolve(JSObject().put("opened", true))
+        } catch (e: Exception) {
+            call.reject("Could not open app settings: ${e.message}")
+        }
     }
 
     @SuppressLint("MissingPermission")

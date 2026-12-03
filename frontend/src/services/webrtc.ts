@@ -9,19 +9,64 @@ export interface WebRtcCallbacks {
   onFailed: (reason: string) => void;
 }
 
+export interface WebRtcSignalingTransport {
+  sendOffer(callId: string, toVmnId: string, sdp: RTCSessionDescriptionInit): void;
+  sendAnswer(callId: string, toVmnId: string, sdp: RTCSessionDescriptionInit): void;
+  sendIceCandidate(callId: string, toVmnId: string, candidate: RTCIceCandidateInit): void;
+  sendMediaVerified(callId: string, iceType: 'direct' | 'turn' | 'unknown'): void;
+  sendReconnecting(callId: string): void;
+  fetchIceServers(): Promise<RTCIceServer[]>;
+}
+
+const defaultSocketSignaling: WebRtcSignalingTransport = {
+  sendOffer(callId, toVmnId, sdp) {
+    getSocket()?.emit('webrtc:offer', { callId, toVmnId, sdp });
+  },
+  sendAnswer(callId, toVmnId, sdp) {
+    getSocket()?.emit('webrtc:answer', { callId, toVmnId, sdp });
+  },
+  sendIceCandidate(callId, toVmnId, candidate) {
+    getSocket()?.emit('webrtc:ice-candidate', { callId, toVmnId, candidate });
+  },
+  sendMediaVerified(callId, iceType) {
+    getSocket()?.emit('call:media-verified', { callId, iceType });
+  },
+  sendReconnecting(callId) {
+    getSocket()?.emit('call:reconnecting', { callId });
+  },
+  async fetchIceServers() {
+    let iceServers: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
+    try {
+      const cfg = await apiRequest<{ iceServers: RTCIceServer[] }>('/api/calls/ice-config');
+      if (Array.isArray(cfg.iceServers) && cfg.iceServers.length > 0) {
+        iceServers = cfg.iceServers;
+      }
+    } catch {
+      // Fallback to default STUN
+    }
+    return iceServers;
+  },
+};
+
 export class VmnWebRtcEngine {
   private pc: RTCPeerConnection | null = null;
   private localStream: MediaStream | null = null;
-  private remoteStream: MediaStream = new MediaStream();
+  private remoteStream: MediaStream | null = null;
   private callId = '';
   private peerVmnId = '';
   private callType: 'audio' | 'video' = 'audio';
   private facingMode: 'user' | 'environment' = 'user';
   private mediaVerified = false;
   private callbacks: WebRtcCallbacks;
+  private signaling: WebRtcSignalingTransport;
 
-  constructor(callbacks: WebRtcCallbacks) {
+  constructor(callbacks: WebRtcCallbacks, signaling: WebRtcSignalingTransport = defaultSocketSignaling) {
     this.callbacks = callbacks;
+    this.signaling = signaling;
+  }
+
+  setSignalingTransport(signaling: WebRtcSignalingTransport) {
+    this.signaling = signaling;
   }
 
   async start(
@@ -35,7 +80,7 @@ export class VmnWebRtcEngine {
     this.peerVmnId = peerVmnId;
     this.callType = callType;
     this.mediaVerified = false;
-    this.remoteStream = new MediaStream();
+    this.remoteStream = typeof MediaStream !== 'undefined' ? new MediaStream() : null;
 
     // 1. Acquire local media
     try {
@@ -58,16 +103,8 @@ export class VmnWebRtcEngine {
       throw err;
     }
 
-    // 2. Fetch STUN/TURN ICE servers from backend
-    let iceServers: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
-    try {
-      const cfg = await apiRequest<{ iceServers: RTCIceServer[] }>('/api/calls/ice-config');
-      if (Array.isArray(cfg.iceServers) && cfg.iceServers.length > 0) {
-        iceServers = cfg.iceServers;
-      }
-    } catch {
-      // Fallback to default STUN
-    }
+    // 2. Fetch ICE servers via signaling transport (STUN/TURN for internet, empty for local Wi-Fi Direct)
+    const iceServers = await this.signaling.fetchIceServers();
 
     // 3. Create RTCPeerConnection
     this.pc = new RTCPeerConnection({ iceServers });
@@ -77,23 +114,18 @@ export class VmnWebRtcEngine {
     }
 
     this.pc.ontrack = (event) => {
+      if (!this.remoteStream) return;
       event.streams[0]?.getTracks().forEach((t) => {
-        if (!this.remoteStream.getTracks().some((rt) => rt.id === t.id)) {
+        if (this.remoteStream && !this.remoteStream.getTracks().some((rt) => rt.id === t.id)) {
           this.remoteStream.addTrack(t);
         }
       });
       this.callbacks.onRemoteStream(this.remoteStream);
     };
 
-    const socket = getSocket();
-
     this.pc.onicecandidate = (event) => {
-      if (event.candidate && socket) {
-        socket.emit('webrtc:ice-candidate', {
-          callId: this.callId,
-          toVmnId: this.peerVmnId,
-          candidate: event.candidate,
-        });
+      if (event.candidate) {
+        this.signaling.sendIceCandidate(this.callId, this.peerVmnId, event.candidate);
       }
     };
 
@@ -104,11 +136,11 @@ export class VmnWebRtcEngine {
       if ((state === 'connected' || state === 'completed') && !this.mediaVerified) {
         this.mediaVerified = true;
         const iceType = await this.detectIceType();
-        socket?.emit('call:media-verified', { callId: this.callId, iceType });
+        this.signaling.sendMediaVerified(this.callId, iceType);
         this.callbacks.onMediaConnected(iceType);
       } else if (state === 'disconnected') {
         this.callbacks.onReconnecting();
-        socket?.emit('call:reconnecting', { callId: this.callId });
+        this.signaling.sendReconnecting(this.callId);
         if (isInitiator) {
           this.restartIce().catch(() => undefined);
         }
@@ -117,14 +149,10 @@ export class VmnWebRtcEngine {
       }
     };
 
-    if (isInitiator && socket) {
+    if (isInitiator) {
       const offer = await this.pc.createOffer();
       await this.pc.setLocalDescription(offer);
-      socket.emit('webrtc:offer', {
-        callId: this.callId,
-        toVmnId: this.peerVmnId,
-        sdp: offer,
-      });
+      this.signaling.sendOffer(this.callId, this.peerVmnId, offer);
     }
   }
 
@@ -133,11 +161,7 @@ export class VmnWebRtcEngine {
     await this.pc.setRemoteDescription(new RTCSessionDescription(sdp));
     const answer = await this.pc.createAnswer();
     await this.pc.setLocalDescription(answer);
-    getSocket()?.emit('webrtc:answer', {
-      callId: this.callId,
-      toVmnId: this.peerVmnId,
-      sdp: answer,
-    });
+    this.signaling.sendAnswer(this.callId, this.peerVmnId, answer);
   }
 
   async handleAnswer(sdp: RTCSessionDescriptionInit): Promise<void> {
@@ -158,11 +182,7 @@ export class VmnWebRtcEngine {
     if (!this.pc) return;
     const offer = await this.pc.createOffer({ iceRestart: true });
     await this.pc.setLocalDescription(offer);
-    getSocket()?.emit('webrtc:offer', {
-      callId: this.callId,
-      toVmnId: this.peerVmnId,
-      sdp: offer,
-    });
+    this.signaling.sendOffer(this.callId, this.peerVmnId, offer);
   }
 
   setMuted(muted: boolean) {
@@ -202,7 +222,7 @@ export class VmnWebRtcEngine {
   getCombinedRecordingStream(): MediaStream | null {
     const tracks: MediaStreamTrack[] = [];
     this.localStream?.getTracks().forEach((t) => tracks.push(t));
-    this.remoteStream.getTracks().forEach((t) => tracks.push(t));
+    this.remoteStream?.getTracks().forEach((t) => tracks.push(t));
     return tracks.length > 0 ? new MediaStream(tracks) : null;
   }
 
@@ -238,7 +258,7 @@ export class VmnWebRtcEngine {
       this.pc.close();
       this.pc = null;
     }
-    this.remoteStream = new MediaStream();
+    this.remoteStream = typeof MediaStream !== 'undefined' ? new MediaStream() : null;
     this.mediaVerified = false;
   }
 }

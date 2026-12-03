@@ -10,9 +10,17 @@ export function generateVmnId(): string {
 }
 
 /**
- * Produces a canonical 1:1 conversation ID from two VMN IDs.
+ * Produces a canonical 1:1 conversation ID from two VMN IDs, or two nearby fingerprints.
+ * Preserves existing `A::B` format for VMN IDs and adds `nearby:fpA:fpB` for accountless nearby peers.
  */
-export function getConversationId(vmnA: string, vmnB: string): string {
-  return [vmnA, vmnB].sort().join('::');
+export function getConversationId(idA: string, idB: string): string {
+  const isNearby = idA.startsWith('nearby:') || idB.startsWith('nearby:');
+  if (isNearby) {
+    const cleanA = idA.replace(/^nearby:/, '');
+    const cleanB = idB.replace(/^nearby:/, '');
+    const [first, second] = [cleanA, cleanB].sort();
+    return `nearby:${first}:${second}`;
+  }
+  return [idA, idB].sort().join('::');
 }
 

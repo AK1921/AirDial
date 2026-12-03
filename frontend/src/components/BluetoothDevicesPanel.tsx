@@ -331,11 +331,11 @@ export const BluetoothDevicesPanel: React.FC<BluetoothDevicesPanelProps> = ({
                   {req.deviceName} — <span style={{ color: 'var(--accent)' }}>@{req.claimedUsername}</span>
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  {req.deviceType} · Security SAS Code:{' '}
-                  <strong style={{ fontSize: 14, letterSpacing: 2, color: 'var(--text-primary)' }}>
+                  {req.deviceType} · SAS Verification Code:{' '}
+                  <strong style={{ fontSize: 15, letterSpacing: 2, color: 'var(--text-primary)' }}>
                     {req.sasCode}
                   </strong>{' '}
-                  (verify both devices show this code)
+                  — Compare this code on both screens (never type it).
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 8 }}>
@@ -344,14 +344,14 @@ export const BluetoothDevicesPanel: React.FC<BluetoothDevicesPanelProps> = ({
                   className="vmn-btn vmn-btn-primary"
                   onClick={() => bluetoothService.approvePeerConnection(req.address)}
                 >
-                  <CheckCircle2 size={15} /> Approve
+                  <CheckCircle2 size={15} /> Match
                 </button>
                 <button
                   type="button"
                   className="vmn-btn vmn-btn-danger"
                   onClick={() => bluetoothService.rejectPeerConnection(req.address)}
                 >
-                  <XCircle size={15} /> Reject
+                  <XCircle size={15} /> Doesn&apos;t match
                 </button>
               </div>
             </div>

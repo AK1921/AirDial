@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth';
 import { Contact } from '../models/Contact';
 import { User } from '../models/User';
+import { notifyUser } from '../socket/signaling';
 
 const router = Router();
 
@@ -79,6 +80,16 @@ router.post('/request', requireAuth, async (req: AuthenticatedRequest, res) => {
     return;
   }
 
+  const pendingCount = await Contact.countDocuments({
+    ownerVmnId: myVmnId,
+    requesterVmnId: myVmnId,
+    status: 'pending',
+  });
+  if (pendingCount >= 50) {
+    res.status(429).json({ error: 'Pending outgoing contact request limit reached' });
+    return;
+  }
+
   await Contact.findOneAndUpdate(
     { ownerVmnId: myVmnId, contactVmnId: targetUser.vmnId },
     {
@@ -102,6 +113,10 @@ router.post('/request', requireAuth, async (req: AuthenticatedRequest, res) => {
     { upsert: true }
   );
 
+  notifyUser(targetUser.vmnId, 'contact:request', {
+    fromVmnId: myVmnId,
+  });
+
   res.status(201).json({ ok: true, contactVmnId: targetUser.vmnId });
 });
 
@@ -114,7 +129,7 @@ router.post('/:contactVmnId/respond', requireAuth, async (req: AuthenticatedRequ
   }
 
   const myVmnId = req.auth!.vmnId;
-  const peerVmnId = req.params.contactVmnId;
+  const peerVmnId = String(req.params.contactVmnId);
   const newStatus = parsed.data.action === 'accept' ? 'accepted' : 'rejected';
 
   const mine = await Contact.findOne({ ownerVmnId: myVmnId, contactVmnId: peerVmnId });
@@ -127,6 +142,12 @@ router.post('/:contactVmnId/respond', requireAuth, async (req: AuthenticatedRequ
     Contact.updateOne({ ownerVmnId: myVmnId, contactVmnId: peerVmnId }, { $set: { status: newStatus } }),
     Contact.updateOne({ ownerVmnId: peerVmnId, contactVmnId: myVmnId }, { $set: { status: newStatus } }),
   ]);
+
+  if (newStatus === 'accepted') {
+    notifyUser(peerVmnId, 'contact:accepted', {
+      byVmnId: myVmnId,
+    });
+  }
 
   res.json({ ok: true, status: newStatus });
 });
@@ -159,7 +180,7 @@ router.patch('/:contactVmnId', requireAuth, async (req: AuthenticatedRequest, re
 
 router.delete('/:contactVmnId', requireAuth, async (req: AuthenticatedRequest, res) => {
   const myVmnId = req.auth!.vmnId;
-  const peerVmnId = req.params.contactVmnId;
+  const peerVmnId = String(req.params.contactVmnId);
   await Promise.all([
     Contact.deleteOne({ ownerVmnId: myVmnId, contactVmnId: peerVmnId }),
     Contact.deleteOne({ ownerVmnId: peerVmnId, contactVmnId: myVmnId }),

@@ -67,6 +67,7 @@ export async function apiRequest<T = any>(
   }
 
   const res = await fetch(`${API_BASE}${path}`, {
+    credentials: 'include',
     ...options,
     headers,
   });

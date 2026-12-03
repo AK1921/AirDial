@@ -28,6 +28,7 @@ import { ActiveCallUiState, CallOverlay } from './components/CallOverlay';
 import { CallActivityBarChart, RingProgress } from './components/Charts';
 import { ChatPanel } from './components/ChatPanel';
 import { DialerView } from './components/DialerView';
+import { UserSearchPanel } from './components/UserSearchPanel';
 import { ShinyText } from './components/motion/AnimatedText';
 import { AuroraBackground } from './components/motion/AuroraBackground';
 import { AnimatedTabPanel } from './components/motion/MotionPrimitives';
@@ -40,6 +41,11 @@ import {
   wifiDirectBridge,
 } from './services/capacitorBridge';
 import { bluetoothService } from './services/bluetoothService';
+import {
+  DEFAULT_FEATURE_FLAGS,
+  FeatureFlags,
+  fetchFeatureFlags,
+} from './services/featureFlags';
 import { registerWebPush, showForegroundNotification } from './services/notifications';
 import {
   deleteLocalRecording,
@@ -107,6 +113,7 @@ export function App() {
   }, [activeChatPeer]);
   const [chatMessages, setChatMessages] = useState<MessageItem[]>([]);
   const [queuedCount, setQueuedCount] = useState(0);
+  const [featureFlags, setFeatureFlags] = useState<FeatureFlags>(DEFAULT_FEATURE_FLAGS);
   const [messageDraft, setMessageDraft] = useState('');
 
   const [recordings, setRecordings] = useState<Array<LocalRecordingItem & { blob?: Blob }>>([]);
@@ -224,17 +231,42 @@ export function App() {
   // Bootstrap session on mount
   useEffect(() => {
     (async () => {
+      fetchFeatureFlags().then(setFeatureFlags).catch(() => undefined);
       const { accessToken } = getTokens();
       if (accessToken) {
         try {
           await refreshAllData();
+          // Handle web /u/:username?t=<token> invite link if present
+          if (typeof window !== 'undefined' && window.location.pathname.startsWith('/u/')) {
+            const params = new URLSearchParams(window.location.search);
+            const tok = params.get('t');
+            const uname = window.location.pathname.replace(/^\/u\//, '').split('/')[0];
+            if (tok) {
+              apiRequest<{ profile: { username: string } }>(`/api/invites/${encodeURIComponent(tok)}`)
+                .then((res) =>
+                  apiRequest('/api/contacts/request', {
+                    method: 'POST',
+                    body: JSON.stringify({ target: res.profile.username }),
+                  })
+                )
+                .then(() => {
+                  showToast('Invite accepted — contact request sent');
+                  window.history.replaceState({}, '', '/');
+                  return refreshAllData();
+                })
+                .catch(() => undefined);
+            } else if (uname) {
+              setNewContactTarget(uname);
+              setActiveTab('contacts');
+            }
+          }
         } catch {
           clearTokens();
         }
       }
       setBooting(false);
     })();
-  }, [refreshAllData]);
+  }, [refreshAllData, showToast]);
 
   // Check native Nearby availability & wire Bluetooth incoming messages
   useEffect(() => {
@@ -379,6 +411,16 @@ export function App() {
       }
     });
     socket.on('disconnect', () => setSocketConnected(false));
+
+    socket.on('contact:request', () => {
+      showToast('New contact request received');
+      void refreshAllData();
+    });
+
+    socket.on('contact:accepted', () => {
+      showToast('Contact request accepted');
+      void refreshAllData();
+    });
 
     socket.on('call:incoming', async (payload: any) => {
       const notif: InAppNotification = {
@@ -1236,6 +1278,12 @@ export function App() {
 
             {activeTab === 'contacts' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                <UserSearchPanel
+                  currentUsername={user.username}
+                  flags={featureFlags}
+                  onContactAdded={refreshAllData}
+                  onToast={showToast}
+                />
                 <div className="vmn-card">
                   <h2 style={{ marginTop: 0, fontSize: 17 }}>Add AirDial Contact</h2>
                   <div style={{ display: 'flex', gap: 8 }}>

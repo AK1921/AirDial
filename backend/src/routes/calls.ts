@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Router } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
@@ -39,12 +40,21 @@ router.get('/usage', requireAuth, async (req: AuthenticatedRequest, res) => {
   res.json({ usage });
 });
 
-router.get('/ice-config', requireAuth, (_req, res) => {
+router.get('/ice-config', requireAuth, (req: AuthenticatedRequest, res) => {
   const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [];
   if (env.stunUrls.length > 0) {
     iceServers.push({ urls: env.stunUrls });
   }
-  if (env.turnUrls.length > 0 && env.turnUsername && env.turnCredential) {
+  if (env.turnUrls.length > 0 && env.turnStaticSecret) {
+    // Generate 1-hour short-lived coturn REST HMAC credentials
+    const expiry = Math.floor(Date.now() / 1000) + 3600;
+    const username = `${expiry}:${req.auth!.vmnId}`;
+    const credential = crypto
+      .createHmac('sha1', env.turnStaticSecret)
+      .update(username)
+      .digest('base64');
+    iceServers.push({ urls: env.turnUrls, username, credential });
+  } else if (env.turnUrls.length > 0 && env.turnUsername && env.turnCredential) {
     iceServers.push({
       urls: env.turnUrls,
       username: env.turnUsername,
@@ -52,6 +62,49 @@ router.get('/ice-config', requireAuth, (_req, res) => {
     });
   }
   res.json({ iceServers });
+});
+
+router.post('/nearby-sync', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const schema = z.object({
+    callId: z.string().min(4).max(128),
+    calleeVmnId: z.string().min(2).max(128),
+    type: z.enum(['audio', 'video']).default('audio'),
+    transport: z.enum(['wifi-direct', 'bluetooth']),
+    durationSeconds: z.number().min(0).max(86400),
+    mediaVerifiedAt: z.string().optional(),
+    initiatedAt: z.string(),
+    endedAt: z.string().optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid nearby call record' });
+    return;
+  }
+
+  const data = parsed.data;
+  const existing = await CallRecord.findOne({ callId: data.callId });
+  if (existing) {
+    res.json({ call: existing, deduplicated: true });
+    return;
+  }
+
+  // Offline/nearby calls never count against free-tier UsageLedger (billedSeconds = 0)
+  const record = await CallRecord.create({
+    callId: data.callId,
+    callerVmnId: req.auth!.vmnId,
+    calleeVmnId: data.calleeVmnId,
+    type: data.type,
+    state: 'ended',
+    transport: data.transport,
+    initiatedAt: new Date(data.initiatedAt),
+    mediaVerifiedAt: data.mediaVerifiedAt ? new Date(data.mediaVerifiedAt) : new Date(data.initiatedAt),
+    endedAt: data.endedAt ? new Date(data.endedAt) : new Date(),
+    durationSeconds: data.durationSeconds,
+    billedSeconds: 0,
+    iceType: 'direct',
+  });
+
+  res.status(201).json({ call: record });
 });
 
 router.post('/recording-audit', requireAuth, async (req: AuthenticatedRequest, res) => {

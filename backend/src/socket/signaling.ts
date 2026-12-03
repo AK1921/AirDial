@@ -50,6 +50,10 @@ function emitToUser(vmnId: string, event: string, payload: unknown) {
   ioInstance.to(`user:${vmnId}`).emit(event, payload);
 }
 
+export function notifyUser(vmnId: string, event: string, payload: unknown) {
+  emitToUser(vmnId, event, payload);
+}
+
 export function initSignaling(httpServer: HttpServer): Server {
   const io = new Server(httpServer, {
     cors: {
@@ -112,20 +116,32 @@ export function initSignaling(httpServer: HttpServer): Server {
     }
     onlineUsers.get(vmnId)!.add(socket.id);
 
-    await User.updateOne({ vmnId }, { $set: { availabilityStatus: 'online' } });
-    io.emit('presence:update', { vmnId, status: 'online' });
-
-    // Deliver any queued messages upon reconnect
-    const pendingMessages = await Message.find({
-      recipientVmnId: vmnId,
-      status: { $in: ['queued', 'sent'] },
-    })
-      .sort({ clientCreatedAt: 1 })
-      .limit(100);
-
-    if (pendingMessages.length > 0) {
-      socket.emit('message:sync', { messages: pendingMessages });
-    }
+    // Non-blocking presence & pending message sync so socket.on listeners attach immediately
+    void (async () => {
+      try {
+        const [u, pendingMessages] = await Promise.all([
+          User.findOneAndUpdate(
+            { vmnId },
+            { $set: { availabilityStatus: 'online' } },
+            { new: false }
+          ).select('privacyPreferences.showOnlineStatus'),
+          Message.find({
+            recipientVmnId: vmnId,
+            status: { $in: ['queued', 'sent'] },
+          })
+            .sort({ clientCreatedAt: 1 })
+            .limit(100),
+        ]);
+        if (u?.privacyPreferences?.showOnlineStatus !== false) {
+          io.emit('presence:update', { vmnId, status: 'online' });
+        }
+        if (pendingMessages.length > 0) {
+          socket.emit('message:sync', { messages: pendingMessages });
+        }
+      } catch {
+        // Non-fatal on socket connect
+      }
+    })();
 
     socket.on('presence:list', (vmnIds: string[], ack?: (res: Record<string, boolean>) => void) => {
       if (!Array.isArray(vmnIds) || typeof ack !== 'function') return;
@@ -415,6 +431,18 @@ export function initSignaling(httpServer: HttpServer): Server {
             return;
           }
 
+          if (recipient.privacyPreferences?.allowMessagesFrom === 'contacts') {
+            const isContact = await Contact.exists({
+              ownerVmnId: data.recipientVmnId,
+              contactVmnId: vmnId,
+              status: 'accepted',
+            });
+            if (!isContact) {
+              ack?.({ ok: false, error: 'Recipient only accepts messages from contacts' });
+              return;
+            }
+          }
+
           const config = await getSystemConfig();
           const retentionMs = config.storageSafeguards.queueRetentionDays * 24 * 60 * 60 * 1000;
           const payloadSizeBytes =
@@ -496,6 +524,14 @@ export function initSignaling(httpServer: HttpServer): Server {
           onlineUsers.delete(vmnId);
           await User.updateOne({ vmnId }, { $set: { availabilityStatus: 'offline' } });
           io.emit('presence:update', { vmnId, status: 'offline' });
+          // Clean up any stale ringing calls initiated by this disconnected user
+          const staleCalls = await CallRecord.find({
+            callerVmnId: vmnId,
+            state: 'ringing',
+          }).select('callId');
+          for (const sc of staleCalls) {
+            await finalizeCall(sc.callId, vmnId, 'Caller disconnected');
+          }
         }
       }
     });

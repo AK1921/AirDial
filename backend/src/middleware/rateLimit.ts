@@ -16,3 +16,11 @@ export const apiRateLimiter = rateLimit({
   message: { error: 'Rate limit exceeded, please slow down.' },
 });
 
+export const userSearchLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many user search requests, please wait a minute.' },
+});
+
