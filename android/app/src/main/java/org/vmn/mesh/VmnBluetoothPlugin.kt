@@ -350,12 +350,14 @@ class VmnBluetoothPlugin : Plugin() {
                 } else {
                     null
                 }
+                val scanName = result.scanRecord?.deviceName?.trim()?.ifEmpty { null }
                 val rec = upsertPeer(
                     device = dev,
                     rssi = result.rssi,
-                    vmnUsername = null,
+                    vmnUsername = advertisedTag,
                     transportMode = "ble",
-                    ephemeralId = advertisedTag
+                    ephemeralId = advertisedTag,
+                    fallbackName = scanName
                 )
                 notifyListeners("peerFound", rec.toJSObject())
             }
@@ -401,11 +403,17 @@ class VmnBluetoothPlugin : Plugin() {
         rssi: Int?,
         vmnUsername: String?,
         transportMode: String,
-        ephemeralId: String? = null
+        ephemeralId: String? = null,
+        fallbackName: String? = null
     ): DiscoveredPeerRecord {
         val addr = device.address
         val existing = discoveredPeers[addr]
-        val name = safeDeviceName(device)
+        val rawName = safeDeviceName(device)
+        val name = if (rawName.startsWith("Unknown device") && !fallbackName.isNullOrBlank()) {
+            fallbackName
+        } else {
+            rawName
+        }
         val paired = safeBondState(device)
         val connected = rfcommSockets.containsKey(addr) ||
             gattClients.containsKey(addr) ||
@@ -517,6 +525,7 @@ class VmnBluetoothPlugin : Plugin() {
         }
 
         val ephemeralId = call.getString("ephemeralId") ?: call.getString("username") ?: ""
+        val displayLabel = call.getString("displayLabel")?.trim()?.ifEmpty { null }
         localHandshakePayload = call.getString("handshakePayload") ?: "{}"
 
         // Start GATT Server + RFCOMM Server + Foreground Service
@@ -545,11 +554,12 @@ class VmnBluetoothPlugin : Plugin() {
             .addServiceUuid(ParcelUuid(VMN_SERVICE_UUID))
             .build()
 
-        // Scan response: Device name + rotating 15-min ephemeral ID (never raw username/VMN ID)
+        // Scan response: Device name + opt-in display label or rotating 15-min ephemeral ID
         val scanRespBuilder = AdvertiseData.Builder()
             .setIncludeDeviceName(true)
-        if (ephemeralId.isNotBlank()) {
-            val tagBytes = ephemeralId.take(12).toByteArray(StandardCharsets.UTF_8)
+        val advertisedId = displayLabel ?: ephemeralId
+        if (advertisedId.isNotBlank()) {
+            val tagBytes = advertisedId.take(12).toByteArray(StandardCharsets.UTF_8)
             scanRespBuilder.addServiceData(VMN_SERVICE_DATA_UUID, tagBytes)
         }
         val scanResponse = scanRespBuilder.build()

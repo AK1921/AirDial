@@ -441,7 +441,7 @@ export class VmnBluetoothManager {
     this.emitState();
   }
 
-  async discoverNearbyDevices(): Promise<NearbyPeer[]> {
+  async discoverNearbyDevices(airDialOnly = true): Promise<NearbyPeer[]> {
     this.scanning = true;
     this.emitState();
 
@@ -478,10 +478,17 @@ export class VmnBluetoothManager {
         };
       }).bluetooth;
 
-      const device = await bt.requestDevice({
-        acceptAllDevices: true,
-        optionalServices: [VMN_BT_SERVICE_UUID, 'generic_access', 'device_information'],
-      });
+      const device = await bt.requestDevice(
+        airDialOnly
+          ? {
+              filters: [{ services: [VMN_BT_SERVICE_UUID] }],
+              optionalServices: [VMN_BT_SERVICE_UUID, 'generic_access', 'device_information'],
+            }
+          : {
+              acceptAllDevices: true,
+              optionalServices: [VMN_BT_SERVICE_UUID, 'generic_access', 'device_information'],
+            }
+      );
 
       const peer: NearbyPeer = {
         id: device.id,
@@ -504,9 +511,10 @@ export class VmnBluetoothManager {
 
   private webDeviceCache = new Map<string, BluetoothDeviceLike>();
 
-  async startAdvertising(): Promise<void> {
+  async startAdvertising(customDisplayName?: string): Promise<void> {
     const identity = await getOrCreateLocalIdentity();
     const ephemeralId = await computeRotatingEphemeralId(identity.fingerprint);
+    const displayLabel = customDisplayName?.trim() || undefined;
     const hs = await this.buildLocalHandshakeString();
 
     if (isAndroidNative()) {
@@ -517,6 +525,7 @@ export class VmnBluetoothManager {
       }
       await VmnBluetoothNative.startAdvertising({
         ephemeralId,
+        displayLabel,
         handshakePayload: hs,
       });
       this.advertising = true;
@@ -529,6 +538,7 @@ export class VmnBluetoothManager {
         JSON.stringify({
           type: 'startAdvertising',
           ephemeralId,
+          displayLabel,
           handshakePayload: hs,
         })
       );

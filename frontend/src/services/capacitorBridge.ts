@@ -25,7 +25,12 @@ interface VmnBluetoothPluginInterface {
   requestBluetoothPermissions(): Promise<{ granted: boolean; reason?: string }>;
   startDiscovery(opts?: { durationMs?: number }): Promise<{ peers: NearbyPeer[] }>;
   stopDiscovery(): Promise<{ stopped: boolean }>;
-  startAdvertising(opts: { ephemeralId: string; username?: string; handshakePayload: string }): Promise<{
+  startAdvertising(opts: {
+    ephemeralId: string;
+    displayLabel?: string;
+    username?: string;
+    handshakePayload: string;
+  }): Promise<{
     advertising: boolean;
     ephemeralId?: string;
   }>;

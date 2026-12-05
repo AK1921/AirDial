@@ -94,6 +94,10 @@ function canonicalConvId(a: string, b: string) {
 
 export function App() {
   const [user, setUser] = useState<VmnUser | null>(null);
+  const userRef = useRef(user);
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
   const [booting, setBooting] = useState(true);
   const [theme, setTheme] = useState<'light' | 'dark'>(
     () => (localStorage.getItem('vmn_theme') as 'light' | 'dark') || 'dark'
@@ -135,6 +139,10 @@ export function App() {
 
   // Active call state
   const [activeCall, setActiveCall] = useState<ActiveCallUiState | null>(null);
+  const activeCallRef = useRef(activeCall);
+  useEffect(() => {
+    activeCallRef.current = activeCall;
+  }, [activeCall]);
   const [callMinimized, setCallMinimized] = useState(false);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
@@ -316,9 +324,10 @@ export function App() {
     };
   }, [user, showToast]);
 
-  // WebRTC + Socket.IO lifecycle
+  // WebRTC + Socket.IO lifecycle (keyed on user.vmnId so refreshAllData never tears down socket/calls)
+  const currentVmnId = user?.vmnId || '';
   useEffect(() => {
-    if (!user) return;
+    if (!currentVmnId) return;
 
     const engine = new VmnWebRtcEngine({
       onLocalStream: (s) => setLocalStream(s),
@@ -447,11 +456,12 @@ export function App() {
       });
       setCallMinimized(false);
 
-      if (user.notificationPreferences.callsEnabled && !user.notificationPreferences.doNotDisturb) {
-        if (user.notificationPreferences.soundEnabled) {
+      const currentUser = userRef.current;
+      if (currentUser?.notificationPreferences.callsEnabled && !currentUser.notificationPreferences.doNotDisturb) {
+        if (currentUser.notificationPreferences.soundEnabled) {
           startRingtone(
-            user.notificationPreferences.ringtone,
-            user.notificationPreferences.vibrationEnabled
+            currentUser.notificationPreferences.ringtone,
+            currentUser.notificationPreferences.vibrationEnabled
           );
         }
         showForegroundNotification(notif.title, notif.body, payload.callId);
@@ -468,11 +478,15 @@ export function App() {
 
     socket.on('call:accepted', async (payload: { callId: string }) => {
       stopRingtone();
-      setActiveCall((prev) => {
-        if (!prev || prev.callId !== payload.callId) return prev;
-        engine.start(prev.callId, prev.peerVmnId, prev.type, true).catch(() => undefined);
-        return { ...prev, state: 'connecting' };
-      });
+      const cur = activeCallRef.current;
+      if (cur && cur.callId === payload.callId) {
+        setActiveCall((prev) =>
+          prev && prev.callId === payload.callId ? { ...prev, state: 'connecting' } : prev
+        );
+        engine.start(cur.callId, cur.peerVmnId, cur.type, true).catch((err) => {
+          showToast(err instanceof Error ? err.message : 'Failed to start local media');
+        });
+      }
     });
 
     socket.on('call:accepted-elsewhere', () => {
@@ -545,10 +559,12 @@ export function App() {
 
     socket.on('message:receive', async (payload: { message: MessageItem }) => {
       const msg = payload.message;
+      const currentUser = userRef.current;
       await saveLocalMessage(msg);
+      const isViewingSender = activeChatPeerRef.current === msg.senderVmnId;
       socket.emit('message:ack', {
         messageIds: [msg.messageId],
-        status: 'delivered',
+        status: isViewingSender ? 'read' : 'delivered',
         peerVmnId: msg.senderVmnId,
       });
 
@@ -556,7 +572,7 @@ export function App() {
         id: `notif-${msg.messageId}`,
         kind: 'message',
         title: `Message from ${msg.senderVmnId}`,
-        body: user.privacyPreferences.showMessagePreviewInNotifications
+        body: currentUser?.privacyPreferences.showMessagePreviewInNotifications
           ? msg.encryptedPayload.slice(0, 80)
           : 'New message',
         createdAt: new Date().toISOString(),
@@ -566,22 +582,55 @@ export function App() {
       await saveNotification(notif);
       setNotifications((prev) => [notif, ...prev]);
 
-      if (user.notificationPreferences.messagesEnabled && !user.notificationPreferences.doNotDisturb) {
-        if (user.notificationPreferences.soundEnabled) {
-          playMessageChime(user.notificationPreferences.vibrationEnabled);
+      if (currentUser?.notificationPreferences.messagesEnabled && !currentUser.notificationPreferences.doNotDisturb) {
+        if (currentUser.notificationPreferences.soundEnabled) {
+          playMessageChime(currentUser.notificationPreferences.vibrationEnabled);
         }
         showForegroundNotification(notif.title, notif.body, msg.conversationId);
       }
 
-      setChatMessages((prev) =>
-        prev.some((m) => m.messageId === msg.messageId) ? prev : [...prev, msg]
-      );
+      if (
+        msg.senderVmnId === activeChatPeerRef.current ||
+        msg.recipientVmnId === activeChatPeerRef.current
+      ) {
+        setChatMessages((prev) =>
+          prev.some((m) => m.messageId === msg.messageId) ? prev : [...prev, msg]
+        );
+      }
       refreshAllData();
     });
 
     socket.on('message:sync', async (payload: { messages: MessageItem[] }) => {
+      const ackByPeer = new Map<string, string[]>();
+      const openPeer = activeChatPeerRef.current;
+      const matchingOpen: MessageItem[] = [];
+
       for (const m of payload.messages) {
         await saveLocalMessage(m);
+        if (m.senderVmnId !== currentVmnId) {
+          const arr = ackByPeer.get(m.senderVmnId) || [];
+          arr.push(m.messageId);
+          ackByPeer.set(m.senderVmnId, arr);
+        }
+        if (openPeer && (m.senderVmnId === openPeer || m.recipientVmnId === openPeer)) {
+          matchingOpen.push(m);
+        }
+      }
+
+      for (const [peerId, ids] of ackByPeer.entries()) {
+        socket.emit('message:ack', {
+          messageIds: ids,
+          status: peerId === openPeer ? 'read' : 'delivered',
+          peerVmnId: peerId,
+        });
+      }
+
+      if (matchingOpen.length > 0) {
+        setChatMessages((prev) => {
+          const existingIds = new Set(prev.map((x) => x.messageId));
+          const added = matchingOpen.filter((x) => !existingIds.has(x.messageId));
+          return added.length > 0 ? [...prev, ...added] : prev;
+        });
       }
       refreshAllData();
     });
@@ -605,7 +654,7 @@ export function App() {
       engine.cleanup();
       disconnectSocket();
     };
-  }, [user, refreshAllData, showToast, syncOfflineQueue]);
+  }, [currentVmnId, refreshAllData, showToast, syncOfflineQueue]);
 
   // Open conversation messages (offline-first from IndexedDB + backend sync)
   useEffect(() => {
@@ -664,9 +713,15 @@ export function App() {
   const handleAcceptCall = async () => {
     if (!activeCall || !webrtcRef.current) return;
     stopRingtone();
-    await webrtcRef.current.start(activeCall.callId, activeCall.peerVmnId, activeCall.type, false);
-    getSocket()?.emit('call:accept', { callId: activeCall.callId });
-    setActiveCall((prev) => (prev ? { ...prev, state: 'connecting' } : null));
+    try {
+      await webrtcRef.current.start(activeCall.callId, activeCall.peerVmnId, activeCall.type, false);
+      getSocket()?.emit('call:accept', { callId: activeCall.callId });
+      setActiveCall((prev) => (prev ? { ...prev, state: 'connecting' } : null));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Microphone/Camera permission denied');
+      getSocket()?.emit('call:reject', { callId: activeCall.callId, reason: 'Media permission unavailable' });
+      setActiveCall(null);
+    }
   };
 
   const handleRejectCall = () => {

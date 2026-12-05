@@ -244,5 +244,20 @@ describe('VMN Bluetooth Security & Manager', () => {
     );
     expect(engine).toBeTruthy();
   });
+
+  it('queues early WebRTC offers and ICE candidates safely before peer connection initializes', async () => {
+    const engine = new VmnWebRtcEngine({
+      onLocalStream: () => undefined,
+      onRemoteStream: () => undefined,
+      onMediaConnected: () => undefined,
+      onReconnecting: () => undefined,
+      onFailed: () => undefined,
+    });
+    await expect(engine.handleOffer({ type: 'offer', sdp: 'v=0' })).resolves.toBeUndefined();
+    await expect(
+      engine.handleIceCandidate({ candidate: 'candidate:1 1 udp 1 127.0.0.1 9 typ host' })
+    ).resolves.toBeUndefined();
+    engine.cleanup();
+  });
 });
 

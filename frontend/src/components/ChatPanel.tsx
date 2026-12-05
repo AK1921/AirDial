@@ -71,9 +71,34 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const [forwardTarget, setForwardTarget] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const filteredConversations = conversations.filter((c) =>
-    c.peerVmnId.toLowerCase().includes(searchTerm.trim().toLowerCase())
-  );
+  const getPeerLabel = (vmnId: string): { title: string; subtitle: string; initials: string } => {
+    const c = contacts.find((ct) => ct.contactVmnId === vmnId);
+    const displayName = c?.nickname || c?.peer?.displayName;
+    const username = c?.peer?.username;
+    if (displayName) {
+      return {
+        title: displayName,
+        subtitle: username ? `@${username} · ${vmnId}` : vmnId,
+        initials: displayName.slice(0, 2).toUpperCase(),
+      };
+    }
+    return {
+      title: vmnId,
+      subtitle: 'Offline-first · Attachments, Stickers & Reply',
+      initials: vmnId.slice(4, 6) || 'VM',
+    };
+  };
+
+  const filteredConversations = conversations.filter((c) => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return true;
+    const label = getPeerLabel(c.peerVmnId);
+    return (
+      c.peerVmnId.toLowerCase().includes(q) ||
+      label.title.toLowerCase().includes(q) ||
+      label.subtitle.toLowerCase().includes(q)
+    );
+  });
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -179,31 +204,34 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             </button>
           )}
 
-          {filteredConversations.map((c) => (
-            <button
-              key={c.conversationId}
-              type="button"
-              className={`vmn-nav-btn ${activeChatPeer === c.peerVmnId ? 'active' : ''}`}
-              onClick={() => onSelectPeer(c.peerVmnId)}
-            >
-              <div className="vmn-avatar-sm">{c.peerVmnId.slice(4, 6)}</div>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontWeight: 600, fontSize: 13 }}>{c.peerVmnId}</div>
-                <div
-                  style={{
-                    fontSize: 11,
-                    color: 'var(--text-muted)',
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                  }}
-                >
-                  {c.lastMessage?.encryptedPayload || 'Open conversation'}
+          {filteredConversations.map((c) => {
+            const label = getPeerLabel(c.peerVmnId);
+            return (
+              <button
+                key={c.conversationId}
+                type="button"
+                className={`vmn-nav-btn ${activeChatPeer === c.peerVmnId ? 'active' : ''}`}
+                onClick={() => onSelectPeer(c.peerVmnId)}
+              >
+                <div className="vmn-avatar-sm">{label.initials}</div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontWeight: 600, fontSize: 13 }}>{label.title}</div>
+                  <div
+                    style={{
+                      fontSize: 11,
+                      color: 'var(--text-muted)',
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {c.lastMessage?.encryptedPayload || 'Open conversation'}
+                  </div>
                 </div>
-              </div>
-              {c.unreadCount > 0 && <span className="vmn-badge">{c.unreadCount}</span>}
-            </button>
-          ))}
+                {c.unreadCount > 0 && <span className="vmn-badge">{c.unreadCount}</span>}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -223,14 +251,14 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               </button>
             )}
             <div className="vmn-avatar-sm">
-              {activeChatPeer ? activeChatPeer.slice(4, 6) : 'VM'}
+              {activeChatPeer ? getPeerLabel(activeChatPeer).initials : 'VM'}
             </div>
             <div>
               <div style={{ fontWeight: 700, fontSize: 14 }}>
-                {activeChatPeer || 'Select a conversation'}
+                {activeChatPeer ? getPeerLabel(activeChatPeer).title : 'Select a conversation'}
               </div>
               <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                {activeChatPeer ? 'Offline-first · Attachments, Stickers & Reply' : 'Enter an AirDial ID on the left'}
+                {activeChatPeer ? getPeerLabel(activeChatPeer).subtitle : 'Enter an AirDial ID on the left'}
               </div>
             </div>
           </div>

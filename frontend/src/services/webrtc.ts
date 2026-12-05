@@ -59,6 +59,8 @@ export class VmnWebRtcEngine {
   private mediaVerified = false;
   private callbacks: WebRtcCallbacks;
   private signaling: WebRtcSignalingTransport;
+  private pendingOffer: RTCSessionDescriptionInit | null = null;
+  private pendingCandidates: RTCIceCandidateInit[] = [];
 
   constructor(callbacks: WebRtcCallbacks, signaling: WebRtcSignalingTransport = defaultSocketSignaling) {
     this.callbacks = callbacks;
@@ -153,12 +155,33 @@ export class VmnWebRtcEngine {
       const offer = await this.pc.createOffer();
       await this.pc.setLocalDescription(offer);
       this.signaling.sendOffer(this.callId, this.peerVmnId, offer);
+    } else if (this.pendingOffer) {
+      const queuedOffer = this.pendingOffer;
+      this.pendingOffer = null;
+      await this.handleOffer(queuedOffer);
+    }
+  }
+
+  private async flushPendingCandidates(): Promise<void> {
+    if (!this.pc || !this.pc.remoteDescription) return;
+    const list = [...this.pendingCandidates];
+    this.pendingCandidates = [];
+    for (const c of list) {
+      try {
+        await this.pc.addIceCandidate(new RTCIceCandidate(c));
+      } catch {
+        // Ignore stale candidates
+      }
     }
   }
 
   async handleOffer(sdp: RTCSessionDescriptionInit): Promise<void> {
-    if (!this.pc) return;
+    if (!this.pc) {
+      this.pendingOffer = sdp;
+      return;
+    }
     await this.pc.setRemoteDescription(new RTCSessionDescription(sdp));
+    await this.flushPendingCandidates();
     const answer = await this.pc.createAnswer();
     await this.pc.setLocalDescription(answer);
     this.signaling.sendAnswer(this.callId, this.peerVmnId, answer);
@@ -167,10 +190,14 @@ export class VmnWebRtcEngine {
   async handleAnswer(sdp: RTCSessionDescriptionInit): Promise<void> {
     if (!this.pc) return;
     await this.pc.setRemoteDescription(new RTCSessionDescription(sdp));
+    await this.flushPendingCandidates();
   }
 
   async handleIceCandidate(candidate: RTCIceCandidateInit): Promise<void> {
-    if (!this.pc) return;
+    if (!this.pc || !this.pc.remoteDescription) {
+      this.pendingCandidates.push(candidate);
+      return;
+    }
     try {
       await this.pc.addIceCandidate(new RTCIceCandidate(candidate));
     } catch {
@@ -260,6 +287,8 @@ export class VmnWebRtcEngine {
     }
     this.remoteStream = typeof MediaStream !== 'undefined' ? new MediaStream() : null;
     this.mediaVerified = false;
+    this.pendingOffer = null;
+    this.pendingCandidates = [];
   }
 }
 

@@ -76,6 +76,11 @@ export const BluetoothDevicesPanel: React.FC<BluetoothDevicesPanelProps> = ({
   const [pairingId, setPairingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
+  const [airDialOnlyFilter, setAirDialOnlyFilter] = useState(true);
+  const [showNameToNearby, setShowNameToNearby] = useState(true);
+  const [customBtName, setCustomBtName] = useState(
+    () => localStorage.getItem('vmn_bt_display_name') || currentUser?.username || ''
+  );
 
   const refreshCaps = async () => {
     try {
@@ -119,7 +124,7 @@ export const BluetoothDevicesPanel: React.FC<BluetoothDevicesPanelProps> = ({
   const handleDiscover = async () => {
     setErrorMsg(null);
     try {
-      const found = await bluetoothService.discoverNearbyDevices();
+      const found = await bluetoothService.discoverNearbyDevices(airDialOnlyFilter);
       onToast(`Bluetooth scan complete: ${found.length} device(s) listed`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Bluetooth discovery failed';
@@ -135,8 +140,10 @@ export const BluetoothDevicesPanel: React.FC<BluetoothDevicesPanelProps> = ({
         await bluetoothService.stopAdvertising();
         onToast('Stopped Bluetooth advertising');
       } else {
-        await bluetoothService.startAdvertising();
-        onToast(`Advertising VMN as @${currentUser?.username || 'user'}`);
+        const label = showNameToNearby ? customBtName.trim() || currentUser?.username : undefined;
+        if (label) localStorage.setItem('vmn_bt_display_name', label);
+        await bluetoothService.startAdvertising(label);
+        onToast(`Advertising AirDial${label ? ` as "${label}"` : ' (private ephemeral ID)'}`);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to toggle Bluetooth advertising';
@@ -222,6 +229,37 @@ export const BluetoothDevicesPanel: React.FC<BluetoothDevicesPanelProps> = ({
               <strong>@{currentUser?.username || 'guest'}</strong>
             </div>
           )}
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 10 }}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <input
+                type="text"
+                className="vmn-input"
+                style={{ maxWidth: 220, padding: '6px 10px', fontSize: 12 }}
+                placeholder="Your Bluetooth display name (e.g. user1)"
+                value={customBtName}
+                onChange={(e) => setCustomBtName(e.target.value)}
+              />
+              <label style={{ fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={showNameToNearby}
+                  onChange={(e) => setShowNameToNearby(e.target.checked)}
+                />
+                Show my name to nearby devices
+              </label>
+            </div>
+            {caps?.platform === 'web-bluetooth' && (
+              <label style={{ fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer', color: 'var(--text-muted)' }}>
+                <input
+                  type="checkbox"
+                  checked={airDialOnlyFilter}
+                  onChange={(e) => setAirDialOnlyFilter(e.target.checked)}
+                />
+                Filter: Show only AirDial devices (hides Unknown BLE devices)
+              </label>
+            )}
+          </div>
 
           {errorMsg && (
             <div
