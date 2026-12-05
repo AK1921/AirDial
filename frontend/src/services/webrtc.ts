@@ -116,13 +116,18 @@ export class VmnWebRtcEngine {
     }
 
     this.pc.ontrack = (event) => {
-      if (!this.remoteStream) return;
-      event.streams[0]?.getTracks().forEach((t) => {
+      if (!this.remoteStream) {
+        this.remoteStream = new MediaStream();
+      }
+      const incomingTracks =
+        event.streams[0]?.getTracks().length ? event.streams[0].getTracks() : [event.track];
+      incomingTracks.forEach((t) => {
         if (this.remoteStream && !this.remoteStream.getTracks().some((rt) => rt.id === t.id)) {
           this.remoteStream.addTrack(t);
         }
       });
-      this.callbacks.onRemoteStream(this.remoteStream);
+      // Pass a fresh MediaStream reference so React state updates and attaches tracks immediately
+      this.callbacks.onRemoteStream(new MediaStream(this.remoteStream.getTracks()));
     };
 
     this.pc.onicecandidate = (event) => {

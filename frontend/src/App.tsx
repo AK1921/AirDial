@@ -33,7 +33,7 @@ import { ShinyText } from './components/motion/AnimatedText';
 import { AuroraBackground } from './components/motion/AuroraBackground';
 import { AnimatedTabPanel } from './components/motion/MotionPrimitives';
 import { SpotlightCard } from './components/motion/SpotlightCard';
-import { apiRequest, clearTokens, getTokens } from './services/api';
+import { apiRequest, clearTokens, getOrCreateDeviceId, getTokens } from './services/api';
 import {
   bluetoothBridge,
   isAndroidNative,
@@ -522,10 +522,20 @@ export function App() {
       }
     });
 
-    socket.on('call:accepted-elsewhere', () => {
-      stopRingtone();
-      setActiveCall(null);
-    });
+    socket.on(
+      'call:accepted-elsewhere',
+      (payload?: { callId?: string; acceptedByDeviceId?: string }) => {
+        if (payload?.acceptedByDeviceId === getOrCreateDeviceId()) {
+          return;
+        }
+        if (payload?.callId && activeCallRef.current?.callId !== payload.callId) {
+          return;
+        }
+        stopRingtone();
+        webrtcRef.current?.cleanup();
+        setActiveCall(null);
+      }
+    );
 
     socket.on('call:connected', (payload: { callId: string; connectedAt: string }) => {
       setActiveCall((prev) =>

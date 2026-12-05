@@ -280,8 +280,8 @@ export function initSignaling(httpServer: HttpServer): Server {
         calleeVmnId: vmnId,
         acceptedByDeviceId: socket.data.deviceId,
       });
-      // Notify other devices of callee to dismiss ring UI
-      emitToUser(call.calleeVmnId, 'call:accepted-elsewhere', {
+      // Notify OTHER devices of callee to dismiss ring UI (exclude the accepting socket)
+      socket.to(`user:${call.calleeVmnId}`).emit('call:accepted-elsewhere', {
         callId: call.callId,
         acceptedByDeviceId: socket.data.deviceId,
       });

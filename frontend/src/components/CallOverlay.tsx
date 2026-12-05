@@ -75,10 +75,12 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   useEffect(() => {
     if (remoteVideoRef.current && remoteStream) {
       remoteVideoRef.current.srcObject = remoteStream;
+      remoteVideoRef.current.volume = 1.0;
       void remoteVideoRef.current.play().catch(() => undefined);
     }
     if (remoteAudioRef.current && remoteStream) {
       remoteAudioRef.current.srcObject = remoteStream;
+      remoteAudioRef.current.volume = 1.0;
       void remoteAudioRef.current.play().catch(() => undefined);
     }
   }, [remoteStream, minimized]);
@@ -105,16 +107,17 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
     const nextIdx = (selectedOutputIdx + 1) % audioOutputs.length;
     setSelectedOutputIdx(nextIdx);
     const chosen = audioOutputs[nextIdx];
-    const audioEl = remoteAudioRef.current as (HTMLAudioElement & {
-      setSinkId?: (id: string) => Promise<void>;
-    }) | null;
-    if (audioEl?.setSinkId && chosen?.deviceId) {
-      try {
-        await audioEl.setSinkId(chosen.deviceId);
-      } catch {
-        // Browser or device denied setSinkId
+    const applySink = async (el: HTMLMediaElement | null) => {
+      const sinkEl = el as (HTMLMediaElement & { setSinkId?: (id: string) => Promise<void> }) | null;
+      if (sinkEl?.setSinkId && chosen?.deviceId) {
+        try {
+          await sinkEl.setSinkId(chosen.deviceId);
+        } catch {
+          // Browser or device denied setSinkId
+        }
       }
-    }
+    };
+    await Promise.all([applySink(remoteAudioRef.current), applySink(remoteVideoRef.current)]);
   };
 
   useEffect(() => {
