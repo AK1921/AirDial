@@ -36,7 +36,7 @@ export const UserSearchPanel: React.FC<UserSearchPanelProps> = ({
 
   useEffect(() => {
     const trimmed = query.trim().toLowerCase();
-    if (!flags.userSearch || trimmed.length < 3) {
+    if (!flags.userSearch || trimmed.length < 2) {
       setResults([]);
       setSearchError(null);
       return;
@@ -193,13 +193,13 @@ export const UserSearchPanel: React.FC<UserSearchPanelProps> = ({
           <input
             type="text"
             className="vmn-input"
-            placeholder="Search by username (min 3 characters)..."
+            placeholder="Search by username or name (min 2 characters)..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
           {searching && <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>Searching...</div>}
           {searchError && <div style={{ fontSize: 12, color: '#ef4444', marginTop: 6 }}>{searchError}</div>}
-          {!searching && query.trim().length >= 3 && results.length === 0 && !searchError && (
+          {!searching && query.trim().length >= 2 && results.length === 0 && !searchError && (
             <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
               No matching users found.
             </div>

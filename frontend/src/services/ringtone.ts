@@ -69,10 +69,19 @@ export function stopRingtone() {
 }
 
 export function playMessageChime(vibrate = true) {
-  playTone(659.25, 110, 0, 0.1);
-  playTone(880, 160, 110, 0.1);
+  playTone(659.25, 140, 0, 0.32);
+  playTone(880, 200, 120, 0.35);
   if (vibrate && navigator.vibrate) {
-    navigator.vibrate(120);
+    navigator.vibrate([140, 60, 140]);
+  }
+}
+
+export function playInviteAlert(vibrate = true) {
+  playTone(587.33, 180, 0, 0.45);
+  playTone(783.99, 180, 180, 0.45);
+  playTone(987.77, 260, 360, 0.5);
+  if (vibrate && navigator.vibrate) {
+    navigator.vibrate([250, 100, 250, 100, 300]);
   }
 }
 

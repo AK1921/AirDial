@@ -5,6 +5,7 @@ import { Message } from '../models/Message';
 import { User } from '../models/User';
 import { getSystemConfig } from '../services/configService';
 import { sendPushNotificationToUser } from '../services/notificationService';
+import { notifyUser } from '../socket/signaling';
 import { getConversationId } from '../utils/vmnId';
 
 const router = Router();
@@ -181,6 +182,9 @@ router.post('/send', requireAuth, async (req: AuthenticatedRequest, res) => {
     clientCreatedAt: data.clientCreatedAt ? new Date(data.clientCreatedAt) : new Date(),
     expiresAt: new Date(Date.now() + retentionMs),
   });
+
+  // Deliver in real time if recipient is connected via Socket.IO
+  notifyUser(data.recipientVmnId, 'message:receive', { message });
 
   // Trigger push notification if recipient allows previews
   const previewBody =

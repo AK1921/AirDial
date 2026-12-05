@@ -331,16 +331,17 @@ export const BluetoothDevicesPanel: React.FC<BluetoothDevicesPanelProps> = ({
           <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>
             {wifiStatus.supported
               ? `Wi-Fi Direct ${wifiStatus.enabled ? 'Ready' : 'Disabled'}`
-              : wifiStatus.reason || 'Native Android Wi-Fi Direct required.'}
+              : 'Wi-Fi Direct (Wi-Fi P2P) is only available in the AirDial Android APK. In browsers, use Bluetooth (BLE) on the left or Internet WebRTC calling/chat.'}
           </p>
-          <button
-            type="button"
-            className="vmn-btn vmn-btn-primary"
-            disabled={!wifiStatus.supported}
-            onClick={onDiscoverWifiPeers}
-          >
-            Discover Wi-Fi Direct Peers ({wifiPeers.length})
-          </button>
+          {wifiStatus.supported && (
+            <button
+              type="button"
+              className="vmn-btn vmn-btn-primary"
+              onClick={onDiscoverWifiPeers}
+            >
+              Discover Wi-Fi Direct Peers ({wifiPeers.length})
+            </button>
+          )}
         </div>
       </div>
 

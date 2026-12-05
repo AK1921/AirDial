@@ -60,7 +60,7 @@ import {
   updateLocalMessageStatus,
 } from './services/offlineDb';
 import { LocalCallRecorder } from './services/recorder';
-import { playMessageChime, startRingtone, stopRingtone } from './services/ringtone';
+import { playInviteAlert, playMessageChime, startRingtone, stopRingtone } from './services/ringtone';
 import { connectSocket, disconnectSocket, getSocket } from './services/socket';
 import { VmnWebRtcEngine } from './services/webrtc';
 import {
@@ -421,10 +421,33 @@ export function App() {
     });
     socket.on('disconnect', () => setSocketConnected(false));
 
-    socket.on('contact:request', () => {
-      showToast('New contact request received');
-      void refreshAllData();
-    });
+    socket.on(
+      'contact:request',
+      async (payload: { fromVmnId?: string; fromUsername?: string; fromDisplayName?: string }) => {
+        const currentUser = userRef.current;
+        const senderLabel = payload?.fromDisplayName || payload?.fromVmnId || 'Someone';
+        const notif: InAppNotification = {
+          id: `notif-invite-${payload?.fromVmnId || Date.now()}`,
+          kind: 'system',
+          title: 'New Contact Invitation',
+          body: `${senderLabel}${payload?.fromUsername ? ` (@${payload.fromUsername})` : ''} wants to connect with you`,
+          createdAt: new Date().toISOString(),
+          read: false,
+          peerVmnId: payload?.fromVmnId,
+        };
+        await saveNotification(notif);
+        setNotifications((prev) => [notif, ...prev]);
+
+        if (!currentUser?.notificationPreferences.doNotDisturb) {
+          if (currentUser?.notificationPreferences.soundEnabled !== false) {
+            playInviteAlert(currentUser?.notificationPreferences.vibrationEnabled !== false);
+          }
+          showForegroundNotification(notif.title, notif.body, notif.id);
+        }
+        showToast(`${notif.title}: ${notif.body}`);
+        void refreshAllData();
+      }
+    );
 
     socket.on('contact:accepted', () => {
       showToast('Contact request accepted');
@@ -906,6 +929,35 @@ export function App() {
           setQueuedCount((await getQueuedMessages()).length);
         }
       );
+    } else if (navigator.onLine) {
+      // HTTP fallback when internet is online even if Socket.IO is reconnecting
+      try {
+        await apiRequest('/api/messages/send', {
+          method: 'POST',
+          body: JSON.stringify({
+            messageId: msg.messageId,
+            recipientVmnId: msg.recipientVmnId,
+            messageType: msg.messageType,
+            encryptedPayload: msg.encryptedPayload,
+            attachment: msg.attachment,
+            replyTo: msg.replyTo,
+            forwardedFrom: msg.forwardedFrom,
+            transport: 'internet',
+            clientCreatedAt: msg.clientCreatedAt,
+          }),
+        });
+        await updateLocalMessageStatus(msg.messageId, 'sent');
+        if (peer === activeChatPeer) {
+          setChatMessages((prev) =>
+            prev.map((m) => (m.messageId === msg.messageId ? { ...m, status: 'sent' } : m))
+          );
+        }
+        setQueuedCount((await getQueuedMessages()).length);
+      } catch {
+        await updateLocalMessageStatus(msg.messageId, 'queued');
+        setQueuedCount((await getQueuedMessages()).length);
+        showToast('Network unavailable: message queued locally for automatic sync');
+      }
     } else {
       await updateLocalMessageStatus(msg.messageId, 'queued');
       setQueuedCount((await getQueuedMessages()).length);
@@ -961,12 +1013,17 @@ export function App() {
   const totalRecordingMb =
     recordings.reduce((sum, r) => sum + (r.fileSizeBytes || 0), 0) / (1024 * 1024);
 
+  const pendingInviteCount = contacts.filter(
+    (c) => c.status === 'pending' && c.requesterVmnId !== user.vmnId
+  ).length;
+  const unreadChatCount = conversations.reduce((sum, c) => sum + (Number(c.unreadCount) || 0), 0);
+
   const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: 'home', label: 'Home', icon: <Home size={17} /> },
-    { id: 'contacts', label: 'Contacts', icon: <Users size={17} /> },
+    { id: 'contacts', label: 'Contacts', icon: <Users size={17} />, badge: pendingInviteCount || undefined },
     { id: 'dialer', label: 'Dialer', icon: <Phone size={17} /> },
     { id: 'calls', label: 'Calls', icon: <Clock size={17} /> },
-    { id: 'messages', label: 'Messages', icon: <MessageSquare size={17} />, badge: queuedCount || undefined },
+    { id: 'messages', label: 'Messages', icon: <MessageSquare size={17} />, badge: unreadChatCount || queuedCount || undefined },
     { id: 'nearby', label: 'Nearby', icon: <Radio size={17} /> },
     { id: 'recordings', label: 'Recordings', icon: <Disc size={17} /> },
     { id: 'notifications', label: 'Notifications', icon: <Bell size={17} />, badge: unreadNotifs || undefined },
@@ -1124,6 +1181,16 @@ export function App() {
                     </div>
                   </div>
                 </AuroraBackground>
+
+                <div className="vmn-card" style={{ padding: '12px 16px' }}>
+                  <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>About AirDial</div>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.5 }}>
+                    1. Peer-to-peer WebRTC HD audio/video calling &amp; real-time chat by AirDial ID or username.<br />
+                    2. Offline-first IndexedDB message queue with automatic sync &amp; deduplication on reconnect.<br />
+                    3. Local Bluetooth (BLE/RFCOMM) &amp; Android Wi-Fi Direct mesh with ECDH + 6-digit SAS verification.<br />
+                    4. Strict ₹0 open-source stack (React + Vite on Vercel, Node/Socket.IO on Render, MongoDB Atlas).
+                  </div>
+                </div>
 
                 <div className="vmn-kpi-grid">
                   <SpotlightCard className="vmn-kpi-card" spotlightColor="rgba(59, 130, 246, 0.22)">

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth';
 import { Contact } from '../models/Contact';
 import { User } from '../models/User';
+import { sendPushNotificationToUser } from '../services/notificationService';
 import { notifyUser } from '../socket/signaling';
 
 const router = Router();
@@ -113,9 +114,20 @@ router.post('/request', requireAuth, async (req: AuthenticatedRequest, res) => {
     { upsert: true }
   );
 
+  const sender = await User.findOne({ vmnId: myVmnId }).select('username displayName').lean();
+
   notifyUser(targetUser.vmnId, 'contact:request', {
     fromVmnId: myVmnId,
+    fromUsername: sender?.username || '',
+    fromDisplayName: sender?.displayName || myVmnId,
   });
+
+  sendPushNotificationToUser(targetUser, {
+    kind: 'new_message',
+    title: 'New Contact Invitation',
+    body: `${sender?.displayName || myVmnId} sent you a contact invitation`,
+    data: { senderVmnId: myVmnId },
+  }).catch(() => undefined);
 
   res.status(201).json({ ok: true, contactVmnId: targetUser.vmnId });
 });

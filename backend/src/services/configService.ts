@@ -2,10 +2,10 @@ import { env } from '../config/env';
 import { IFeatureFlags, ISystemConfig, SystemConfig } from '../models/SystemConfig';
 
 export const DEFAULT_FEATURE_FLAGS: IFeatureFlags = {
-  userSearch: false,
-  qrInvite: false,
-  nearbyDiscovery: false,
-  nearbyChat: false,
+  userSearch: true,
+  qrInvite: true,
+  nearbyDiscovery: true,
+  nearbyChat: true,
   nearbyCalls: false,
   e2eeAll: false,
   cookieAuth: false,

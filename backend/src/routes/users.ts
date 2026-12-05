@@ -166,14 +166,15 @@ router.get('/search', requireAuth, userSearchLimiter, async (req: AuthenticatedR
   }
 
   const q = String(req.query.q || '').trim().toLowerCase();
-  if (q.length < 3 || q.length > 32) {
-    res.status(400).json({ error: 'Search query must be between 3 and 32 characters' });
+  if (q.length < 2 || q.length > 32) {
+    res.status(400).json({ error: 'Search query must be between 2 and 32 characters' });
     return;
   }
 
   const myVmnId = req.auth!.vmnId;
+  const rx = new RegExp(`^${escapeRegex(q)}`, 'i');
   const users = await User.find({
-    username: { $regex: `^${escapeRegex(q)}`, $options: 'i' },
+    $or: [{ username: rx }, { displayName: rx }],
     isSuspended: false,
     vmnId: { $ne: myVmnId },
     blockedVmnIds: { $ne: myVmnId },

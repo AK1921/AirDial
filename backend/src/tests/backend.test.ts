@@ -273,10 +273,10 @@ describe('VMN Backend Integration Suite', () => {
   });
 
   it('Phase 1: gates user search & QR invites behind feature flags, enforces whitelist and blocks', async () => {
-    const flagsOff = await api('/api/config/flags');
-    assert.equal(flagsOff.status, 200);
-    assert.equal(flagsOff.json.featureFlags.userSearch, false);
-    assert.equal(flagsOff.json.featureFlags.qrInvite, false);
+    const flagsDefault = await api('/api/config/flags');
+    assert.equal(flagsDefault.status, 200);
+    assert.equal(flagsDefault.json.featureFlags.userSearch, true);
+    assert.equal(flagsDefault.json.featureFlags.qrInvite, true);
 
     const regA = await api('/api/auth/register', 'POST', {
       username: 'searcher_a',
@@ -291,11 +291,15 @@ describe('VMN Backend Integration Suite', () => {
     assert.equal(regA.status, 201);
     assert.equal(regB.status, 201);
 
-    // Search blocked when flag is OFF
+    // Search blocked when flag is explicitly toggled OFF
+    await SystemConfig.updateOne(
+      { key: 'global' },
+      { $set: { 'featureFlags.userSearch': false, 'featureFlags.qrInvite': false } }
+    );
     const disabledRes = await api('/api/users/search?q=target', 'GET', undefined, regA.json.accessToken);
     assert.equal(disabledRes.status, 403);
 
-    // Enable flags for test
+    // Enable flags back ON
     await SystemConfig.updateOne(
       { key: 'global' },
       { $set: { 'featureFlags.userSearch': true, 'featureFlags.qrInvite': true } }
