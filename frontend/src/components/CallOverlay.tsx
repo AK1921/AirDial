@@ -58,7 +58,8 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 }) => {
   const [muted, setMuted] = useState(false);
   const [videoOn, setVideoOn] = useState(call.type === 'video');
-  const [speakerMode, setSpeakerMode] = useState<'default' | 'speaker'>('default');
+  const [audioOutputs, setAudioOutputs] = useState<MediaDeviceInfo[]>([]);
+  const [selectedOutputIdx, setSelectedOutputIdx] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
 
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -69,16 +70,52 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
     if (localVideoRef.current && localStream) {
       localVideoRef.current.srcObject = localStream;
     }
-  }, [localStream]);
+  }, [localStream, minimized]);
 
   useEffect(() => {
     if (remoteVideoRef.current && remoteStream) {
       remoteVideoRef.current.srcObject = remoteStream;
+      void remoteVideoRef.current.play().catch(() => undefined);
     }
     if (remoteAudioRef.current && remoteStream) {
       remoteAudioRef.current.srcObject = remoteStream;
+      void remoteAudioRef.current.play().catch(() => undefined);
     }
-  }, [remoteStream]);
+  }, [remoteStream, minimized]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return;
+    const refreshDevices = () => {
+      navigator.mediaDevices
+        .enumerateDevices()
+        .then((devs) => {
+          setAudioOutputs(devs.filter((d) => d.kind === 'audiooutput'));
+        })
+        .catch(() => undefined);
+    };
+    refreshDevices();
+    navigator.mediaDevices.addEventListener?.('devicechange', refreshDevices);
+    return () => {
+      navigator.mediaDevices.removeEventListener?.('devicechange', refreshDevices);
+    };
+  }, [call.state]);
+
+  const cycleAudioOutput = async () => {
+    if (audioOutputs.length === 0) return;
+    const nextIdx = (selectedOutputIdx + 1) % audioOutputs.length;
+    setSelectedOutputIdx(nextIdx);
+    const chosen = audioOutputs[nextIdx];
+    const audioEl = remoteAudioRef.current as (HTMLAudioElement & {
+      setSinkId?: (id: string) => Promise<void>;
+    }) | null;
+    if (audioEl?.setSinkId && chosen?.deviceId) {
+      try {
+        await audioEl.setSinkId(chosen.deviceId);
+      } catch {
+        // Browser or device denied setSinkId
+      }
+    }
+  };
 
   useEffect(() => {
     if (call.state !== 'connected' || !call.connectedAt) {
@@ -99,47 +136,50 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 
   if (minimized) {
     return (
-      <div
-        style={{
-          position: 'fixed',
-          bottom: 76,
-          right: 20,
-          zIndex: 60,
-          background: 'var(--primary)',
-          color: '#fff',
-          padding: '10px 14px',
-          borderRadius: 14,
-          boxShadow: 'var(--shadow)',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 12,
-        }}
-      >
-        <div>
-          <div style={{ fontSize: 13, fontWeight: 700 }}>{call.peerName}</div>
-          <div style={{ fontSize: 11, opacity: 0.9 }}>
-            {call.state === 'connected' ? formatDuration(elapsedSec) : call.state}
+      <>
+        <audio ref={remoteAudioRef} autoPlay playsInline />
+        <div
+          style={{
+            position: 'fixed',
+            bottom: 76,
+            right: 20,
+            zIndex: 60,
+            background: 'var(--primary)',
+            color: '#fff',
+            padding: '10px 14px',
+            borderRadius: 14,
+            boxShadow: 'var(--shadow)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+          }}
+        >
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 700 }}>{call.peerName}</div>
+            <div style={{ fontSize: 11, opacity: 0.9 }}>
+              {call.state === 'connected' ? formatDuration(elapsedSec) : call.state}
+            </div>
           </div>
+          <button
+            type="button"
+            className="vmn-btn"
+            style={{ padding: 6 }}
+            onClick={onToggleMinimize}
+            title="Return to call"
+          >
+            <Maximize2 size={14} />
+          </button>
+          <button
+            type="button"
+            className="vmn-btn vmn-btn-danger"
+            style={{ padding: 6 }}
+            onClick={onEnd}
+            title="End call"
+          >
+            <PhoneOff size={14} />
+          </button>
         </div>
-        <button
-          type="button"
-          className="vmn-btn"
-          style={{ padding: 6 }}
-          onClick={onToggleMinimize}
-          title="Return to call"
-        >
-          <Maximize2 size={14} />
-        </button>
-        <button
-          type="button"
-          className="vmn-btn vmn-btn-danger"
-          style={{ padding: 6 }}
-          onClick={onEnd}
-          title="End call"
-        >
-          <PhoneOff size={14} />
-        </button>
-      </div>
+      </>
     );
   }
 
@@ -305,9 +345,13 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
             type="button"
             className="vmn-btn"
             style={{ background: 'rgba(255,255,255,0.12)', color: '#fff', border: 'none' }}
-            onClick={() => setSpeakerMode((s) => (s === 'default' ? 'speaker' : 'default'))}
+            onClick={cycleAudioOutput}
+            title="Switch between Speaker, Earpiece, or Paired Bluetooth Headset"
           >
-            <Volume2 size={16} /> {speakerMode === 'speaker' ? 'Speaker On' : 'Audio Route'}
+            <Volume2 size={16} />{' '}
+            {audioOutputs[selectedOutputIdx]?.label
+              ? audioOutputs[selectedOutputIdx].label.slice(0, 22)
+              : 'Speaker / Bluetooth'}
           </button>
 
           {call.type === 'video' && (

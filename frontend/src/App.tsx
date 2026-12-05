@@ -60,7 +60,16 @@ import {
   updateLocalMessageStatus,
 } from './services/offlineDb';
 import { LocalCallRecorder } from './services/recorder';
-import { playInviteAlert, playMessageChime, startRingtone, stopRingtone } from './services/ringtone';
+import {
+  clearCustomSound,
+  getCustomSound,
+  playInviteAlert,
+  playMessageChime,
+  setCustomSound,
+  SoundSlot,
+  startRingtone,
+  stopRingtone,
+} from './services/ringtone';
 import { connectSocket, disconnectSocket, getSocket } from './services/socket';
 import { VmnWebRtcEngine } from './services/webrtc';
 import {
@@ -151,8 +160,9 @@ export function App() {
   // Contact request input
   const [newContactTarget, setNewContactTarget] = useState('');
   const [autoRecordCalls, setAutoRecordCalls] = useState<boolean>(
-    () => localStorage.getItem('vmn_auto_record') === 'true'
+    () => localStorage.getItem('vmn_auto_record') !== 'false'
   );
+  const [, setSoundVersion] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const webrtcRef = useRef<VmnWebRtcEngine | null>(null);
@@ -534,8 +544,8 @@ export function App() {
           await saveRecordingMeta({
             recordingId,
             callId: payload.callId,
-            peerVmnId: 'peer',
-            mediaType: 'audio',
+            peerVmnId: activeCallRef.current?.peerVmnId || 'peer',
+            mediaType: activeCallRef.current?.type || 'audio',
             durationSeconds: result.durationSeconds,
             fileSizeBytes: result.fileSizeBytes,
             mimeType: result.mimeType,
@@ -551,6 +561,7 @@ export function App() {
       engine.cleanup();
       setLocalStream(null);
       setRemoteStream(null);
+      setCallMinimized(false);
       setActiveCall(null);
       showToast(payload.reason || `Call ${payload.state}`);
       refreshAllData();
@@ -785,6 +796,7 @@ export function App() {
     webrtcRef.current?.cleanup();
     setLocalStream(null);
     setRemoteStream(null);
+    setCallMinimized(false);
     setActiveCall(null);
   };
 
@@ -1795,6 +1807,96 @@ export function App() {
                       />
                       Auto-record calls locally when answered (notifies peer)
                     </label>
+
+                    <div style={{ borderTop: '1px solid var(--border)', paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      <strong style={{ fontSize: 13 }}>Custom Ringtones &amp; Notification Songs</strong>
+                      {(
+                        [
+                          { slot: 'call' as SoundSlot, label: 'Call Ringtone' },
+                          { slot: 'message' as SoundSlot, label: 'Message Sound' },
+                          { slot: 'invite' as SoundSlot, label: 'Invitation / Alert Sound' },
+                        ] as const
+                      ).map((item) => {
+                        const saved = getCustomSound(item.slot);
+                        return (
+                          <div
+                            key={item.slot}
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              gap: 8,
+                              flexWrap: 'wrap',
+                              fontSize: 12,
+                            }}
+                          >
+                            <div>
+                              <strong>{item.label}:</strong>{' '}
+                              <span style={{ color: 'var(--text-muted)' }}>
+                                {saved ? saved.name : 'Default Built-in Tone'}
+                              </span>
+                            </div>
+                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                              <label className="vmn-btn vmn-btn-ghost" style={{ padding: '4px 10px', fontSize: 12 }}>
+                                Upload Song
+                                <input
+                                  type="file"
+                                  accept="audio/*"
+                                  style={{ display: 'none' }}
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    e.target.value = '';
+                                    if (!file) return;
+                                    if (file.size > 1.5 * 1024 * 1024) {
+                                      showToast('Audio file must be under 1.5 MB');
+                                      return;
+                                    }
+                                    const reader = new FileReader();
+                                    reader.onload = () => {
+                                      setCustomSound(item.slot, String(reader.result || ''), file.name);
+                                      setSoundVersion((v) => v + 1);
+                                      showToast(`Custom ${item.label} saved`);
+                                    };
+                                    reader.readAsDataURL(file);
+                                  }}
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                className="vmn-btn vmn-btn-ghost"
+                                style={{ padding: '4px 10px', fontSize: 12 }}
+                                onClick={() => {
+                                  if (item.slot === 'call') {
+                                    startRingtone();
+                                    setTimeout(() => stopRingtone(), 2500);
+                                  } else if (item.slot === 'message') {
+                                    playMessageChime(false);
+                                  } else {
+                                    playInviteAlert(false);
+                                  }
+                                }}
+                              >
+                                Test
+                              </button>
+                              {saved && (
+                                <button
+                                  type="button"
+                                  className="vmn-btn vmn-btn-ghost"
+                                  style={{ padding: '4px 10px', fontSize: 12 }}
+                                  onClick={() => {
+                                    clearCustomSound(item.slot);
+                                    setSoundVersion((v) => v + 1);
+                                    showToast(`${item.label} reset to default`);
+                                  }}
+                                >
+                                  Reset
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                     <button
                       type="button"
                       className="vmn-btn vmn-btn-primary"

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Delete, Phone, Video, MessageSquare, Search, X } from 'lucide-react';
 import { apiRequest } from '../services/api';
+import { playDialTone } from '../services/ringtone';
 import { CallRecordItem, ContactItem } from '../types/vmn';
 
 interface LookupUser {
@@ -77,6 +78,11 @@ export const DialerView: React.FC<DialerViewProps> = ({
               placeholder="Enter AIR-XXXX-XXXX, username, or name"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (/^[0-9\-\*#]$/.test(e.key)) {
+                  playDialTone(e.key, false);
+                }
+              }}
             />
           </div>
           {query && (
@@ -93,7 +99,10 @@ export const DialerView: React.FC<DialerViewProps> = ({
             type="button"
             className="vmn-btn"
             title="Backspace"
-            onClick={() => setQuery((q) => q.slice(0, -1))}
+            onClick={() => {
+              playDialTone('#', false);
+              setQuery((q) => q.slice(0, -1));
+            }}
           >
             <Delete size={16} />
           </button>
@@ -105,13 +114,14 @@ export const DialerView: React.FC<DialerViewProps> = ({
               key={k.d}
               type="button"
               className="vmn-key"
-              onClick={() =>
+              onClick={() => {
+                playDialTone(k.d);
                 setQuery((prev) =>
                   k.d === 'AIR-' && !prev.startsWith('AIR-') && !prev.startsWith('VMN-')
                     ? `AIR-${prev}`
                     : prev + k.d
-                )
-              }
+                );
+              }}
             >
               {k.d}
               {k.sub && <span>{k.sub}</span>}
