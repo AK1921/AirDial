@@ -17,6 +17,16 @@ function getAudioContext(): AudioContext | null {
   return audioCtx;
 }
 
+if (typeof window !== 'undefined') {
+  const unlock = () => {
+    getAudioContext();
+    window.removeEventListener('pointerdown', unlock);
+    window.removeEventListener('keydown', unlock);
+  };
+  window.addEventListener('pointerdown', unlock, { passive: true });
+  window.addEventListener('keydown', unlock, { passive: true });
+}
+
 function playTone(freq: number, durationMs: number, delayMs = 0, gainLevel = 0.14) {
   const ctx = getAudioContext();
   if (!ctx) return;

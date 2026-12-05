@@ -1,4 +1,15 @@
-const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+const DEFAULT_PROD_BACKEND = 'https://airdial.onrender.com';
+
+function resolveBackendBase(): string {
+  const envUrl = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+  if (envUrl) return envUrl;
+  if (typeof window !== 'undefined' && window.location.hostname.endsWith('.vercel.app')) {
+    return DEFAULT_PROD_BACKEND;
+  }
+  return '';
+}
+
+const API_BASE = resolveBackendBase();
 
 const ACCESS_KEY = 'vmn_access_token';
 const REFRESH_KEY = 'vmn_refresh_token';

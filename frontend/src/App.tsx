@@ -679,6 +679,27 @@ export function App() {
     };
   }, [currentVmnId, refreshAllData, showToast, syncOfflineQueue]);
 
+  // Fallback sync when online but Socket.IO is waking up (e.g. Render cold start)
+  useEffect(() => {
+    if (!currentVmnId || socketConnected || !networkOnline) return;
+    const id = window.setInterval(() => {
+      void refreshAllData();
+      const openPeer = activeChatPeerRef.current;
+      if (openPeer && userRef.current) {
+        const convId = canonicalConvId(userRef.current.vmnId, openPeer);
+        apiRequest<{ messages: MessageItem[] }>(`/api/messages/conversations/${openPeer}`)
+          .then(async (remote) => {
+            for (const m of remote.messages) {
+              await saveLocalMessage(m);
+            }
+            setChatMessages(await getConversationMessages(convId));
+          })
+          .catch(() => undefined);
+      }
+    }, 6000);
+    return () => window.clearInterval(id);
+  }, [currentVmnId, socketConnected, networkOnline, refreshAllData]);
+
   // Open conversation messages (offline-first from IndexedDB + backend sync)
   useEffect(() => {
     if (!user || !activeChatPeer) return;
@@ -1181,16 +1202,6 @@ export function App() {
                     </div>
                   </div>
                 </AuroraBackground>
-
-                <div className="vmn-card" style={{ padding: '12px 16px' }}>
-                  <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>About AirDial</div>
-                  <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.5 }}>
-                    1. Peer-to-peer WebRTC HD audio/video calling &amp; real-time chat by AirDial ID or username.<br />
-                    2. Offline-first IndexedDB message queue with automatic sync &amp; deduplication on reconnect.<br />
-                    3. Local Bluetooth (BLE/RFCOMM) &amp; Android Wi-Fi Direct mesh with ECDH + 6-digit SAS verification.<br />
-                    4. Strict ₹0 open-source stack (React + Vite on Vercel, Node/Socket.IO on Render, MongoDB Atlas).
-                  </div>
-                </div>
 
                 <div className="vmn-kpi-grid">
                   <SpotlightCard className="vmn-kpi-card" spotlightColor="rgba(59, 130, 246, 0.22)">

@@ -1,11 +1,24 @@
 import { io, Socket } from 'socket.io-client';
 import { getTokens } from './api';
 
-const SOCKET_URL = (
-  import.meta.env.VITE_SOCKET_URL ||
-  import.meta.env.VITE_API_URL ||
-  (typeof window !== 'undefined' ? window.location.origin : '')
-).replace(/\/+$/, '');
+const DEFAULT_PROD_BACKEND = 'https://airdial.onrender.com';
+
+function resolveSocketUrl(): string {
+  const envUrl = (import.meta.env.VITE_SOCKET_URL || import.meta.env.VITE_API_URL || '').replace(
+    /\/+$/,
+    ''
+  );
+  if (envUrl) return envUrl;
+  if (typeof window !== 'undefined') {
+    if (window.location.hostname.endsWith('.vercel.app')) {
+      return DEFAULT_PROD_BACKEND;
+    }
+    return window.location.origin;
+  }
+  return '';
+}
+
+const SOCKET_URL = resolveSocketUrl();
 
 let socket: Socket | null = null;
 
