@@ -35,3 +35,28 @@ export const StaggerItem: React.FC<{
   );
 };
 
+export const Tilt3DCard: React.FC<{
+  children: React.ReactNode;
+  className?: string;
+  style?: React.CSSProperties;
+}> = ({ children, className = 'vmn-card', style }) => {
+  const [tilt, setTilt] = React.useState({ rx: 0, ry: 0 });
+  return (
+    <motion.div
+      className={className}
+      style={{ transformStyle: 'preserve-3d', perspective: 900, ...style }}
+      animate={{ rotateX: tilt.rx, rotateY: tilt.ry }}
+      transition={{ type: 'spring', stiffness: 260, damping: 22 }}
+      onMouseMove={(e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        const x = (e.clientX - rect.left) / rect.width - 0.5;
+        const y = (e.clientY - rect.top) / rect.height - 0.5;
+        setTilt({ rx: -y * 5, ry: x * 5 });
+      }}
+      onMouseLeave={() => setTilt({ rx: 0, ry: 0 })}
+    >
+      {children}
+    </motion.div>
+  );
+};
+

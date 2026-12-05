@@ -77,6 +77,37 @@ textarea {
   flex-direction: column;
   padding: 18px 14px;
   gap: 5px;
+  transition: width 0.22s ease, padding 0.22s ease;
+}
+
+.vmn-sidebar.collapsed {
+  width: 74px;
+  padding: 18px 8px;
+}
+
+.vmn-sidebar.collapsed .vmn-brand {
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 4px 12px;
+}
+
+.vmn-sidebar.collapsed .vmn-nav-btn {
+  justify-content: center;
+  padding: 10px 8px;
+  position: relative;
+}
+
+.vmn-sidebar.collapsed .vmn-nav-btn .vmn-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  padding: 1px 5px;
+  font-size: 9px;
+}
+
+.vmn-sidebar.collapsed .vmn-profile-tile {
+  justify-content: center;
+  padding: 8px 4px;
 }
 
 .vmn-brand {

@@ -123,19 +123,21 @@ router.patch('/me', requireAuth, async (req: AuthenticatedRequest, res) => {
   });
 });
 
-router.get('/lookup', requireAuth, async (req: AuthenticatedRequest, res) => {
+router.get('/lookup', requireAuth, userSearchLimiter, async (req: AuthenticatedRequest, res) => {
   const q = String(req.query.q || '').trim();
-  if (q.length < 2) {
+  if (q.length < 2 || q.length > 32) {
     res.json({ results: [] });
     return;
   }
 
   const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const regex = new RegExp(escaped, 'i');
+  const myVmnId = req.auth!.vmnId;
 
   const users = await User.find({
-    vmnId: { $ne: req.auth!.vmnId },
+    vmnId: { $ne: myVmnId },
     isSuspended: false,
+    blockedVmnIds: { $ne: myVmnId },
     $or: [{ vmnId: regex }, { username: regex }, { displayName: regex }],
   })
     .limit(20)

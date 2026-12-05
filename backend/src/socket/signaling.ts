@@ -362,8 +362,22 @@ export function initSignaling(httpServer: HttpServer): Server {
       await finalizeCall(data?.callId, vmnId, data?.reason);
     });
 
-    // WebRTC SDP & ICE relay (signaling only, never media)
-    socket.on('webrtc:offer', (data: { callId: string; toVmnId: string; sdp: unknown }) => {
+    // WebRTC SDP & ICE relay (signaling only, verified against CallRecord participants)
+    const isCallParticipant = async (callId: string, peerVmnId: string) => {
+      if (!callId || !peerVmnId) return false;
+      return Boolean(
+        await CallRecord.exists({
+          callId,
+          $or: [
+            { callerVmnId: vmnId, calleeVmnId: peerVmnId },
+            { callerVmnId: peerVmnId, calleeVmnId: vmnId },
+          ],
+        })
+      );
+    };
+
+    socket.on('webrtc:offer', async (data: { callId: string; toVmnId: string; sdp: unknown }) => {
+      if (!(await isCallParticipant(data?.callId, data?.toVmnId))) return;
       emitToUser(data.toVmnId, 'webrtc:offer', {
         callId: data.callId,
         fromVmnId: vmnId,
@@ -371,7 +385,8 @@ export function initSignaling(httpServer: HttpServer): Server {
       });
     });
 
-    socket.on('webrtc:answer', (data: { callId: string; toVmnId: string; sdp: unknown }) => {
+    socket.on('webrtc:answer', async (data: { callId: string; toVmnId: string; sdp: unknown }) => {
+      if (!(await isCallParticipant(data?.callId, data?.toVmnId))) return;
       emitToUser(data.toVmnId, 'webrtc:answer', {
         callId: data.callId,
         fromVmnId: vmnId,
@@ -379,7 +394,8 @@ export function initSignaling(httpServer: HttpServer): Server {
       });
     });
 
-    socket.on('webrtc:ice-candidate', (data: { callId: string; toVmnId: string; candidate: unknown }) => {
+    socket.on('webrtc:ice-candidate', async (data: { callId: string; toVmnId: string; candidate: unknown }) => {
+      if (!(await isCallParticipant(data?.callId, data?.toVmnId))) return;
       emitToUser(data.toVmnId, 'webrtc:ice-candidate', {
         callId: data.callId,
         fromVmnId: vmnId,

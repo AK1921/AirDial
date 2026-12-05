@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth';
+import { Contact } from '../models/Contact';
 import { Message } from '../models/Message';
 import { User } from '../models/User';
 import { getSystemConfig } from '../services/configService';
@@ -92,7 +93,15 @@ router.post('/send', requireAuth, async (req: AuthenticatedRequest, res) => {
         fileName: z.string().max(255),
         mimeType: z.string().max(128),
         sizeBytes: z.number().max(6 * 1024 * 1024),
-        dataUrl: z.string().max(8_500_000),
+        dataUrl: z
+          .string()
+          .max(8_500_000)
+          .refine(
+            (val) =>
+              val.startsWith('data:') &&
+              !/^data:(text\/html|image\/svg\+xml|application\/javascript)/i.test(val),
+            'Unsafe attachment data URL'
+          ),
       })
       .optional(),
     replyTo: z
@@ -131,6 +140,18 @@ router.post('/send', requireAuth, async (req: AuthenticatedRequest, res) => {
   if (recipient.blockedVmnIds.includes(senderVmnId)) {
     res.status(403).json({ error: 'Message blocked by recipient' });
     return;
+  }
+
+  if (recipient.privacyPreferences?.allowMessagesFrom === 'contacts') {
+    const isContact = await Contact.exists({
+      ownerVmnId: data.recipientVmnId,
+      contactVmnId: senderVmnId,
+      status: 'accepted',
+    });
+    if (!isContact) {
+      res.status(403).json({ error: 'Recipient only accepts messages from contacts' });
+      return;
+    }
   }
 
   // Enforce server-side queue safeguards

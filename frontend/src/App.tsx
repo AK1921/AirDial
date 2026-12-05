@@ -9,6 +9,8 @@ import {
   Menu,
   MessageSquare,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Phone,
   PhoneCall,
   Radio,
@@ -31,7 +33,7 @@ import { DialerView } from './components/DialerView';
 import { UserSearchPanel } from './components/UserSearchPanel';
 import { ShinyText } from './components/motion/AnimatedText';
 import { AuroraBackground } from './components/motion/AuroraBackground';
-import { AnimatedTabPanel } from './components/motion/MotionPrimitives';
+import { AnimatedTabPanel, Tilt3DCard } from './components/motion/MotionPrimitives';
 import { SpotlightCard } from './components/motion/SpotlightCard';
 import { apiRequest, clearTokens, getOrCreateDeviceId, getTokens } from './services/api';
 import {
@@ -164,6 +166,9 @@ export function App() {
   );
   const [, setSoundVersion] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
+    () => localStorage.getItem('vmn_sidebar_collapsed') === 'true'
+  );
 
   const webrtcRef = useRef<VmnWebRtcEngine | null>(null);
   const recorderRef = useRef<LocalCallRecorder>(new LocalCallRecorder());
@@ -736,6 +741,23 @@ export function App() {
           for (const m of remote.messages) {
             await saveLocalMessage(m);
           }
+          const unreadIds = remote.messages
+            .filter((m) => m.recipientVmnId === currentVmnId && m.status !== 'read')
+            .map((m) => m.messageId);
+          if (unreadIds.length > 0) {
+            void apiRequest('/api/messages/ack', {
+              method: 'POST',
+              body: JSON.stringify({ messageIds: unreadIds, status: 'read' }),
+            }).catch(() => undefined);
+            getSocket()?.emit('message:ack', {
+              messageIds: unreadIds,
+              status: 'read',
+              peerVmnId: activeChatPeer,
+            });
+            setConversations((prev) =>
+              prev.map((c) => (c.peerVmnId === activeChatPeer ? { ...c, unreadCount: 0 } : c))
+            );
+          }
           const merged = await getConversationMessages(convId);
           setChatMessages(merged);
         } catch {
@@ -1078,52 +1100,72 @@ export function App() {
 
   return (
     <div className="vmn-shell">
-      <aside className="vmn-sidebar">
-        <div className="vmn-brand">
-          <div className="vmn-brand-badge">AD</div>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontWeight: 800, fontSize: 16, letterSpacing: '-0.2px' }}>AirDial</div>
-            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Personal Mesh Dialer</div>
+      <aside className={`vmn-sidebar ${sidebarCollapsed ? 'collapsed' : ''}`}>
+        <div className="vmn-brand" style={{ justifyContent: sidebarCollapsed ? 'center' : 'space-between' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <div className="vmn-brand-badge">AD</div>
+            {!sidebarCollapsed && (
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 800, fontSize: 16, letterSpacing: '-0.2px' }}>AirDial</div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Personal Mesh Dialer</div>
+              </div>
+            )}
           </div>
+          <button
+            type="button"
+            className="vmn-icon-btn"
+            style={{ width: 28, height: 28, flexShrink: 0 }}
+            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            onClick={() => {
+              const next = !sidebarCollapsed;
+              setSidebarCollapsed(next);
+              localStorage.setItem('vmn_sidebar_collapsed', String(next));
+            }}
+          >
+            {sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+          </button>
         </div>
 
         {navItems.map((item) => (
           <button
             key={item.id}
             type="button"
+            title={item.label}
             className={`vmn-nav-btn ${activeTab === item.id ? 'active' : ''}`}
             onClick={() => setActiveTab(item.id)}
           >
             {item.icon}
-            <span>{item.label}</span>
+            {!sidebarCollapsed && <span>{item.label}</span>}
             {item.badge ? <span className="vmn-badge">{item.badge}</span> : null}
           </button>
         ))}
 
         <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <div className="vmn-profile-tile">
+          <div className="vmn-profile-tile" title={`${user.displayName} (${user.vmnId})`}>
             <div className="vmn-avatar-sm">{user.displayName.slice(0, 2).toUpperCase()}</div>
-            <div style={{ minWidth: 0, flex: 1 }}>
-              <div
-                style={{
-                  fontWeight: 700,
-                  fontSize: 13,
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                }}
-              >
-                {user.displayName}
+            {!sidebarCollapsed && (
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div
+                  style={{
+                    fontWeight: 700,
+                    fontSize: 13,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {user.displayName}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'monospace' }}>
+                  {user.vmnId}
+                </div>
               </div>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'monospace' }}>
-                {user.vmnId}
-              </div>
-            </div>
+            )}
             <span className={`vmn-dot ${socketConnected ? 'online' : 'warn'}`} />
           </div>
-          <button type="button" className="vmn-nav-btn" onClick={handleLogout}>
+          <button type="button" className="vmn-nav-btn" title="Sign Out" onClick={handleLogout}>
             <LogOut size={17} />
-            <span>Sign Out</span>
+            {!sidebarCollapsed && <span>Sign Out</span>}
           </button>
         </div>
       </aside>
@@ -1323,10 +1365,10 @@ export function App() {
                   </div>
                 </div>
 
-                <div className="vmn-card">
+                <Tilt3DCard className="vmn-card">
                   <h3 style={{ marginTop: 0, fontSize: 15 }}>Call Activity (Last 7 Days)</h3>
                   <CallActivityBarChart calls={calls} />
-                </div>
+                </Tilt3DCard>
 
                 <div className="vmn-grid-2">
                   <div className="vmn-card">
