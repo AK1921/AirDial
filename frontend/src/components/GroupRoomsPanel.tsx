@@ -1,5 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Copy, Lock, Mic, MicOff, PhoneOff, Plus, Send, Users, Video, VideoOff } from 'lucide-react';
+import {
+  Copy,
+  Link2,
+  Lock,
+  MessageSquare,
+  Mic,
+  MicOff,
+  MonitorUp,
+  PhoneOff,
+  Plus,
+  Send,
+  ShieldCheck,
+  Users,
+  Video,
+  VideoOff,
+  X,
+} from 'lucide-react';
 import { apiRequest } from '../services/api';
 import {
   decryptGroupText,
@@ -25,6 +41,8 @@ interface GroupChatEntry {
 interface GroupRoomsPanelProps {
   myVmnId: string;
   onToast: (msg: string) => void;
+  initialRoomId?: string;
+  initialRoomKey?: string;
 }
 
 const RemoteTileMedia: React.FC<{ stream: MediaStream | null; label: string }> = ({
@@ -41,29 +59,49 @@ const RemoteTileMedia: React.FC<{ stream: MediaStream | null; label: string }> =
   return (
     <div
       style={{
-        background: '#0f172a',
-        borderRadius: 12,
-        padding: 8,
-        border: '1px solid var(--border)',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 6,
+        position: 'relative',
+        background: '#111827',
+        borderRadius: 16,
+        overflow: 'hidden',
+        border: '1px solid rgba(255,255,255,0.1)',
+        aspectRatio: '16 / 9',
+        minHeight: 180,
       }}
     >
       <video
         ref={videoRef}
         autoPlay
         playsInline
-        style={{ width: '100%', height: 150, objectFit: 'cover', borderRadius: 8, background: '#000' }}
+        style={{ width: '100%', height: '100%', objectFit: 'cover', background: '#030712' }}
       />
-      <div style={{ fontSize: 12, fontWeight: 600 }}>{label}</div>
+      <div
+        style={{
+          position: 'absolute',
+          left: 10,
+          bottom: 10,
+          padding: '4px 10px',
+          borderRadius: 999,
+          background: 'rgba(15, 23, 42, 0.78)',
+          color: '#f8fafc',
+          fontSize: 12,
+          fontWeight: 600,
+          backdropFilter: 'blur(6px)',
+        }}
+      >
+        {label}
+      </div>
     </div>
   );
 };
 
-export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({ myVmnId, onToast }) => {
-  const [roomIdInput, setRoomIdInput] = useState('');
-  const [roomKeyInput, setRoomKeyInput] = useState('');
+export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
+  myVmnId,
+  onToast,
+  initialRoomId,
+  initialRoomKey,
+}) => {
+  const [roomIdInput, setRoomIdInput] = useState(initialRoomId || '');
+  const [roomKeyInput, setRoomKeyInput] = useState(initialRoomKey || '');
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
   const [activeKeyB64, setActiveKeyB64] = useState('');
   const [peers, setPeers] = useState<RemotePeerTile[]>([]);
@@ -71,18 +109,47 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({ myVmnId, onToa
   const [draft, setDraft] = useState('');
   const [muted, setMuted] = useState(false);
   const [camOn, setCamOn] = useState(true);
+  const [screenSharing, setScreenSharing] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [unreadChat, setUnreadChat] = useState(0);
 
   const roomKeyRef = useRef<CryptoKey | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const screenStreamRef = useRef<MediaStream | null>(null);
+  const cameraTrackRef = useRef<MediaStreamTrack | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const iceServersRef = useRef<RTCIceServer[]>([{ urls: 'stun:stun.l.google.com:19302' }]);
+
+  useEffect(() => {
+    if (initialRoomId) setRoomIdInput(initialRoomId);
+    if (initialRoomKey) setRoomKeyInput(initialRoomKey);
+  }, [initialRoomId, initialRoomKey]);
+
+  const stopScreenShare = () => {
+    screenStreamRef.current?.getTracks().forEach((t) => t.stop());
+    screenStreamRef.current = null;
+    const camTrack = cameraTrackRef.current;
+    if (camTrack && localStreamRef.current) {
+      pcsRef.current.forEach((pc) => {
+        const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
+        if (sender) void sender.replaceTrack(camTrack);
+      });
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = localStreamRef.current;
+      }
+    }
+    setScreenSharing(false);
+  };
 
   const cleanupRoom = () => {
     const socket = getSocket();
     if (activeRoomId && socket) {
       socket.emit('group:leave', { roomId: activeRoomId });
     }
+    screenStreamRef.current?.getTracks().forEach((t) => t.stop());
+    screenStreamRef.current = null;
+    cameraTrackRef.current = null;
     pcsRef.current.forEach((pc) => pc.close());
     pcsRef.current.clear();
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -91,6 +158,9 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({ myVmnId, onToa
     setActiveRoomId(null);
     setPeers([]);
     setMessages([]);
+    setScreenSharing(false);
+    setChatOpen(false);
+    setUnreadChat(0);
   };
 
   useEffect(() => {
@@ -258,6 +328,7 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({ myVmnId, onToa
 
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
       localStreamRef.current = stream;
+      cameraTrackRef.current = stream.getVideoTracks()[0] || null;
       if (localVideoRef.current) {
         localVideoRef.current.srcObject = stream;
       }
@@ -296,6 +367,48 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({ myVmnId, onToa
     await joinOrCreate(roomId, exportedB64);
   };
 
+  const handleToggleScreenShare = async () => {
+    if (screenSharing) {
+      stopScreenShare();
+      onToast('Stopped screen sharing');
+      return;
+    }
+    try {
+      const displayStream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: false,
+      });
+      const screenTrack = displayStream.getVideoTracks()[0];
+      if (!screenTrack) return;
+      screenStreamRef.current = displayStream;
+      pcsRef.current.forEach((pc) => {
+        const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
+        if (sender) void sender.replaceTrack(screenTrack);
+      });
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = displayStream;
+      }
+      screenTrack.onended = () => {
+        stopScreenShare();
+      };
+      setScreenSharing(true);
+      onToast('Screen sharing started');
+    } catch {
+      onToast('Screen sharing cancelled or unavailable');
+    }
+  };
+
+  const buildInviteUrl = () => {
+    if (!activeRoomId || !activeKeyB64) return '';
+    return `${window.location.origin}/?room=${encodeURIComponent(activeRoomId)}#key=${encodeURIComponent(activeKeyB64)}`;
+  };
+
+  const handleCopyInviteLink = () => {
+    const url = buildInviteUrl();
+    navigator.clipboard?.writeText(url || `Room: ${activeRoomId}\nKey: ${activeKeyB64}`);
+    onToast('Meet invite link copied! Share it to let anyone join in 1 click.');
+  };
+
   const handleSendGroupMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeRoomId || !roomKeyRef.current || !draft.trim()) return;
@@ -312,44 +425,71 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({ myVmnId, onToa
 
   if (!activeRoomId) {
     return (
-      <div className="vmn-grid-2">
-        <div className="vmn-card">
-          <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Lock size={17} /> Create Encrypted Group Room
-          </h3>
-          <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-            End-to-end encrypted multi-peer WebRTC mesh (up to 6 participants). Room key stays on client devices only.
-          </p>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div
+          className="vmn-card"
+          style={{
+            background: 'linear-gradient(135deg, rgba(14, 165, 233, 0.12), rgba(99, 102, 241, 0.12))',
+            border: '1px solid rgba(56, 189, 248, 0.25)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 12,
+          }}
+        >
+          <div>
+            <h2 style={{ margin: '0 0 4px', fontSize: 19, display: 'flex', alignItems: 'center', gap: 8 }}>
+              <ShieldCheck size={20} color="#38bdf8" /> Encrypted Group Meet Rooms
+            </h2>
+            <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>
+              Start an instant E2EE video meeting, copy a 1-click invite link, share your screen, and discuss in live encrypted chat.
+            </p>
+          </div>
           <button type="button" className="vmn-btn vmn-btn-primary" onClick={handleCreateRoom}>
-            <Plus size={15} /> Create &amp; Join Room
+            <Plus size={16} /> New Instant Meeting
           </button>
         </div>
 
-        <div className="vmn-card">
-          <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Users size={17} /> Join Existing Room
-          </h3>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <input
-              className="vmn-input"
-              placeholder="Room ID (e.g. ROOM-AB12CD)"
-              value={roomIdInput}
-              onChange={(e) => setRoomIdInput(e.target.value.trim())}
-            />
-            <input
-              className="vmn-input"
-              placeholder="Room AES-256 Key"
-              value={roomKeyInput}
-              onChange={(e) => setRoomKeyInput(e.target.value.trim())}
-            />
-            <button
-              type="button"
-              className="vmn-btn vmn-btn-primary"
-              disabled={!roomIdInput || !roomKeyInput}
-              onClick={() => joinOrCreate(roomIdInput, roomKeyInput)}
-            >
-              Join Encrypted Room
+        <div className="vmn-grid-2">
+          <div className="vmn-card">
+            <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Lock size={17} /> Host a Private Room
+            </h3>
+            <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+              Generates a fresh Room ID and client-only AES-256-GCM key. Up to 6 participants over direct WebRTC mesh.
+            </p>
+            <button type="button" className="vmn-btn vmn-btn-primary" onClick={handleCreateRoom}>
+              <Plus size={15} /> Create &amp; Join Room
             </button>
+          </div>
+
+          <div className="vmn-card">
+            <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Users size={17} /> Join via Room ID or Invite Link
+            </h3>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <input
+                className="vmn-input"
+                placeholder="Room ID (e.g. ROOM-AB12CD)"
+                value={roomIdInput}
+                onChange={(e) => setRoomIdInput(e.target.value.trim())}
+              />
+              <input
+                className="vmn-input"
+                placeholder="Room AES-256 Key"
+                value={roomKeyInput}
+                onChange={(e) => setRoomKeyInput(e.target.value.trim())}
+              />
+              <button
+                type="button"
+                className="vmn-btn vmn-btn-primary"
+                disabled={!roomIdInput || !roomKeyInput}
+                onClick={() => joinOrCreate(roomIdInput, roomKeyInput)}
+              >
+                Join Meeting Now
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -357,98 +497,269 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({ myVmnId, onToa
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div className="vmn-card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-        <div>
-          <strong style={{ fontSize: 15 }}>
-            <Lock size={14} style={{ verticalAlign: 'middle', marginRight: 5 }} />
-            {activeRoomId}
-          </strong>
-          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-            {peers.length + 1} participant(s) · E2EE Mesh
-          </div>
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 12,
+        background: '#0b1120',
+        borderRadius: 20,
+        padding: 14,
+        border: '1px solid rgba(255,255,255,0.08)',
+        color: '#f8fafc',
+      }}
+    >
+      {/* Google Meet style top bar */}
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: 10,
+          padding: '4px 6px',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '5px 12px',
+              borderRadius: 999,
+              background: 'rgba(16, 185, 129, 0.16)',
+              color: '#34d399',
+              fontSize: 12,
+              fontWeight: 700,
+            }}
+          >
+            <Lock size={13} /> {activeRoomId}
+          </span>
+          <span style={{ fontSize: 12, color: '#94a3b8' }}>
+            {peers.length + 1} in call · AES-256-GCM E2EE
+          </span>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button
             type="button"
             className="vmn-btn"
+            style={{ background: 'rgba(56, 189, 248, 0.16)', color: '#7dd3fc', borderColor: 'rgba(56, 189, 248, 0.35)' }}
+            onClick={handleCopyInviteLink}
+          >
+            <Link2 size={14} /> Copy Meet Link
+          </button>
+          <button
+            type="button"
+            className="vmn-btn"
+            style={{ background: 'rgba(255,255,255,0.08)', color: '#e2e8f0', borderColor: 'rgba(255,255,255,0.15)' }}
             onClick={() => {
               navigator.clipboard?.writeText(`Room: ${activeRoomId}\nKey: ${activeKeyB64}`);
               onToast('Room ID & Key copied');
             }}
           >
-            <Copy size={14} /> Copy Invite
-          </button>
-          <button
-            type="button"
-            className={`vmn-btn ${muted ? 'vmn-btn-danger' : ''}`}
-            onClick={() => {
-              const next = !muted;
-              setMuted(next);
-              localStreamRef.current?.getAudioTracks().forEach((t) => (t.enabled = !next));
-            }}
-          >
-            {muted ? <MicOff size={15} /> : <Mic size={15} />}
-          </button>
-          <button
-            type="button"
-            className={`vmn-btn ${!camOn ? 'vmn-btn-danger' : ''}`}
-            onClick={() => {
-              const next = !camOn;
-              setCamOn(next);
-              localStreamRef.current?.getVideoTracks().forEach((t) => (t.enabled = next));
-            }}
-          >
-            {camOn ? <Video size={15} /> : <VideoOff size={15} />}
-          </button>
-          <button type="button" className="vmn-btn vmn-btn-danger" onClick={cleanupRoom}>
-            <PhoneOff size={15} /> Leave
+            <Copy size={14} /> Copy ID &amp; Key
           </button>
         </div>
       </div>
 
-      <div className="vmn-grid-2">
-        <div className="vmn-card">
-          <h4 style={{ marginTop: 0 }}>Media Mesh</h4>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
-            <div style={{ background: '#0f172a', borderRadius: 12, padding: 8, border: '1px solid var(--border)' }}>
-              <video
-                ref={localVideoRef}
-                autoPlay
-                playsInline
-                muted
-                style={{ width: '100%', height: 150, objectFit: 'cover', borderRadius: 8, background: '#000' }}
-              />
-              <div style={{ fontSize: 12, fontWeight: 600, marginTop: 6 }}>You ({myVmnId})</div>
+      {/* Main Stage: Video Grid + Collapsible Discuss Drawer */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: chatOpen ? 'minmax(0, 1fr) 310px' : '1fr',
+          gap: 12,
+          alignItems: 'stretch',
+        }}
+      >
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))',
+            gap: 12,
+          }}
+        >
+          <div
+            style={{
+              position: 'relative',
+              background: '#111827',
+              borderRadius: 16,
+              overflow: 'hidden',
+              border: screenSharing ? '2px solid #38bdf8' : '1px solid rgba(255,255,255,0.1)',
+              aspectRatio: '16 / 9',
+              minHeight: 180,
+            }}
+          >
+            <video
+              ref={localVideoRef}
+              autoPlay
+              playsInline
+              muted
+              style={{ width: '100%', height: '100%', objectFit: 'cover', background: '#030712' }}
+            />
+            <div
+              style={{
+                position: 'absolute',
+                left: 10,
+                bottom: 10,
+                padding: '4px 10px',
+                borderRadius: 999,
+                background: 'rgba(15, 23, 42, 0.78)',
+                color: '#f8fafc',
+                fontSize: 12,
+                fontWeight: 600,
+              }}
+            >
+              You ({myVmnId}) {screenSharing ? '· Presenting' : ''} {muted ? '· Muted' : ''}
             </div>
-            {peers.map((p) => (
-              <RemoteTileMedia key={p.socketId} stream={p.stream} label={p.vmnId} />
-            ))}
           </div>
+
+          {peers.map((p) => (
+            <RemoteTileMedia key={p.socketId} stream={p.stream} label={p.vmnId} />
+          ))}
         </div>
 
-        <div className="vmn-card" style={{ display: 'flex', flexDirection: 'column', height: 340 }}>
-          <h4 style={{ marginTop: 0 }}>Encrypted Group Chat</h4>
-          <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 8 }}>
-            {messages.map((m) => (
-              <div key={m.messageId} style={{ fontSize: 13, padding: '6px 10px', borderRadius: 8, background: 'var(--surface-alt)' }}>
-                <strong style={{ fontSize: 11, color: 'var(--primary)' }}>{m.senderVmnId}: </strong>
-                <span>{m.text}</span>
-              </div>
-            ))}
+        {chatOpen && (
+          <div
+            style={{
+              background: '#111827',
+              borderRadius: 16,
+              border: '1px solid rgba(255,255,255,0.1)',
+              padding: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              height: 360,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <strong style={{ fontSize: 14 }}>In-Call Discussion (E2EE)</strong>
+              <button
+                type="button"
+                className="vmn-btn"
+                style={{ padding: '4px 8px', background: 'transparent', color: '#94a3b8', border: 'none' }}
+                onClick={() => setChatOpen(false)}
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 8 }}>
+              {messages.length === 0 ? (
+                <div style={{ fontSize: 12, color: '#64748b', textAlign: 'center', marginTop: 28 }}>
+                  Messages here are encrypted with the room key.
+                </div>
+              ) : (
+                messages.map((m) => (
+                  <div
+                    key={m.messageId}
+                    style={{
+                      fontSize: 13,
+                      padding: '8px 10px',
+                      borderRadius: 10,
+                      background: 'rgba(255,255,255,0.06)',
+                    }}
+                  >
+                    <strong style={{ fontSize: 11, color: '#38bdf8' }}>{m.senderVmnId}: </strong>
+                    <span>{m.text}</span>
+                  </div>
+                ))
+              )}
+            </div>
+            <form onSubmit={handleSendGroupMessage} style={{ display: 'flex', gap: 6 }}>
+              <input
+                className="vmn-input"
+                placeholder="Send message to everyone..."
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+              />
+              <button type="submit" className="vmn-btn vmn-btn-primary">
+                <Send size={15} />
+              </button>
+            </form>
           </div>
-          <form onSubmit={handleSendGroupMessage} style={{ display: 'flex', gap: 8 }}>
-            <input
-              className="vmn-input"
-              placeholder="Encrypted group message..."
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-            />
-            <button type="submit" className="vmn-btn vmn-btn-primary">
-              <Send size={15} />
-            </button>
-          </form>
-        </div>
+        )}
+      </div>
+
+      {/* Google Meet style bottom control dock */}
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'center',
+          alignItems: 'center',
+          gap: 10,
+          flexWrap: 'wrap',
+          paddingTop: 4,
+        }}
+      >
+        <button
+          type="button"
+          className={`vmn-btn ${muted ? 'vmn-btn-danger' : ''}`}
+          style={{ borderRadius: 999, padding: '10px 16px' }}
+          onClick={() => {
+            const next = !muted;
+            setMuted(next);
+            localStreamRef.current?.getAudioTracks().forEach((t) => (t.enabled = !next));
+          }}
+          title={muted ? 'Unmute Mic' : 'Mute Mic'}
+        >
+          {muted ? <MicOff size={17} /> : <Mic size={17} />}
+        </button>
+        <button
+          type="button"
+          className={`vmn-btn ${!camOn ? 'vmn-btn-danger' : ''}`}
+          style={{ borderRadius: 999, padding: '10px 16px' }}
+          onClick={() => {
+            const next = !camOn;
+            setCamOn(next);
+            localStreamRef.current?.getVideoTracks().forEach((t) => (t.enabled = next));
+          }}
+          title={camOn ? 'Turn Off Camera' : 'Turn On Camera'}
+        >
+          {camOn ? <Video size={17} /> : <VideoOff size={17} />}
+        </button>
+        <button
+          type="button"
+          className={`vmn-btn ${screenSharing ? 'vmn-btn-primary' : ''}`}
+          style={{ borderRadius: 999, padding: '10px 16px' }}
+          onClick={handleToggleScreenShare}
+          title={screenSharing ? 'Stop Presenting' : 'Present Screen'}
+        >
+          <MonitorUp size={17} /> {screenSharing ? 'Presenting' : 'Share'}
+        </button>
+        <button
+          type="button"
+          className={`vmn-btn ${chatOpen ? 'vmn-btn-primary' : ''}`}
+          style={{ borderRadius: 999, padding: '10px 16px', position: 'relative' }}
+          onClick={() => {
+            setChatOpen((prev) => !prev);
+            setUnreadChat(0);
+          }}
+          title="Toggle In-Call Chat"
+        >
+          <MessageSquare size={17} /> Discuss
+          {!chatOpen && unreadChat > 0 && (
+            <span
+              style={{
+                marginLeft: 6,
+                padding: '1px 6px',
+                borderRadius: 999,
+                background: '#ef4444',
+                color: '#fff',
+                fontSize: 11,
+                fontWeight: 700,
+              }}
+            >
+              {unreadChat}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          className="vmn-btn vmn-btn-danger"
+          style={{ borderRadius: 999, padding: '10px 20px' }}
+          onClick={cleanupRoom}
+        >
+          <PhoneOff size={17} /> Leave
+        </button>
       </div>
     </div>
   );

@@ -3,6 +3,7 @@
 
 export class LocalCallRecorder {
   private recorder: MediaRecorder | null = null;
+  private mixAudioCtx: AudioContext | null = null;
   private chunks: Blob[] = [];
   private startedAt = 0;
   private mimeType = 'audio/webm';
@@ -11,12 +12,35 @@ export class LocalCallRecorder {
     return typeof window !== 'undefined' && typeof MediaRecorder !== 'undefined';
   }
 
+  private buildMixedStream(stream: MediaStream): MediaStream {
+    const audioTracks = stream.getAudioTracks();
+    const videoTracks = stream.getVideoTracks();
+    if (audioTracks.length <= 1 || typeof AudioContext === 'undefined') {
+      return stream;
+    }
+
+    try {
+      const ctx = new AudioContext();
+      this.mixAudioCtx = ctx;
+      const dest = ctx.createMediaStreamDestination();
+      for (const track of audioTracks) {
+        const src = ctx.createMediaStreamSource(new MediaStream([track]));
+        src.connect(dest);
+      }
+      const mixed = new MediaStream([...dest.stream.getAudioTracks(), ...videoTracks]);
+      return mixed;
+    } catch {
+      return stream;
+    }
+  }
+
   start(stream: MediaStream, mediaType: 'audio' | 'video'): void {
     if (!this.isSupported()) {
       throw new Error('MediaRecorder is not supported in this browser');
     }
     this.chunks = [];
     this.startedAt = Date.now();
+    const recordStream = this.buildMixedStream(stream);
 
     const preferred =
       mediaType === 'video'
@@ -25,8 +49,8 @@ export class LocalCallRecorder {
 
     this.mimeType = preferred.find((m) => MediaRecorder.isTypeSupported(m)) || '';
     this.recorder = this.mimeType
-      ? new MediaRecorder(stream, { mimeType: this.mimeType })
-      : new MediaRecorder(stream);
+      ? new MediaRecorder(recordStream, { mimeType: this.mimeType })
+      : new MediaRecorder(recordStream);
 
     this.recorder.ondataavailable = (ev) => {
       if (ev.data && ev.data.size > 0) {
@@ -62,6 +86,10 @@ export class LocalCallRecorder {
     const blob = new Blob(this.chunks, { type });
     this.recorder = null;
     this.chunks = [];
+    if (this.mixAudioCtx) {
+      this.mixAudioCtx.close().catch(() => undefined);
+      this.mixAudioCtx = null;
+    }
 
     return {
       blob,

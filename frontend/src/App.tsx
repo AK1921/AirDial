@@ -117,6 +117,7 @@ export function App() {
     () => (localStorage.getItem('vmn_theme') as 'light' | 'dark') || 'dark'
   );
   const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [pendingRoomInvite, setPendingRoomInvite] = useState<{ roomId: string; roomKey?: string } | null>(null);
   const [socketConnected, setSocketConnected] = useState(false);
   const [networkOnline, setNetworkOnline] = useState(navigator.onLine);
 
@@ -389,6 +390,15 @@ export function App() {
       const pushAction = params.get('pushAction');
       const pushCallId = params.get('callId');
       const openChat = params.get('openChat');
+      const roomParam = params.get('room');
+
+      if (roomParam) {
+        const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+        const keyParam = hashParams.get('key') || undefined;
+        setPendingRoomInvite({ roomId: roomParam.trim().toUpperCase(), roomKey: keyParam });
+        setActiveTab('rooms');
+        window.history.replaceState({}, '', '/');
+      }
 
       if (openChat) {
         setActiveChatPeer(openChat);
@@ -824,6 +834,7 @@ export function App() {
     try {
       await webrtcRef.current.start(activeCall.callId, activeCall.peerVmnId, activeCall.type, false);
       getSocket()?.emit('call:accept', { callId: activeCall.callId });
+      setCallMinimized(false);
       setActiveCall((prev) => (prev ? { ...prev, state: 'connecting' } : null));
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Microphone/Camera permission denied');
@@ -1690,7 +1701,12 @@ export function App() {
             )}
 
             {activeTab === 'rooms' && (
-              <GroupRoomsPanel myVmnId={user.vmnId} onToast={showToast} />
+              <GroupRoomsPanel
+                myVmnId={user.vmnId}
+                onToast={showToast}
+                initialRoomId={pendingRoomInvite?.roomId}
+                initialRoomKey={pendingRoomInvite?.roomKey}
+              />
             )}
 
             {activeTab === 'nearby' && (
@@ -2130,7 +2146,13 @@ export function App() {
           onEnd={handleEndCall}
           onToggleMute={(m) => webrtcRef.current?.setMuted(m)}
           onToggleVideo={(en) => webrtcRef.current?.setVideoEnabled(en)}
-          onSwitchCamera={() => webrtcRef.current?.switchCamera()}
+          onSwitchCamera={async () => {
+            try {
+              await webrtcRef.current?.switchCamera();
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Unable to switch camera');
+            }
+          }}
           onToggleScreenShare={async () => {
             if (!webrtcRef.current) return false;
             try {

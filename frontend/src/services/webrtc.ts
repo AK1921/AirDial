@@ -111,7 +111,7 @@ export class VmnWebRtcEngine {
     const iceServers = await this.signaling.fetchIceServers();
 
     // 3. Create RTCPeerConnection
-    this.pc = new RTCPeerConnection({ iceServers });
+    this.pc = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 4 });
 
     for (const track of this.localStream.getTracks()) {
       this.pc.addTrack(track, this.localStream);
@@ -233,12 +233,42 @@ export class VmnWebRtcEngine {
 
   async switchCamera(): Promise<void> {
     if (this.callType !== 'video' || !this.pc || !this.localStream) return;
-    this.facingMode = this.facingMode === 'user' ? 'environment' : 'user';
-    const newStream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: this.facingMode },
-    });
+    const prevFacing = this.facingMode;
+    const nextFacing = prevFacing === 'user' ? 'environment' : 'user';
+    this.facingMode = nextFacing;
+
+    let newStream: MediaStream | null = null;
+    try {
+      newStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { exact: nextFacing } },
+      });
+    } catch {
+      // Fallback: cycle through enumerated videoinput devices (works on laptops with USB cams)
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const videoInputs = devices.filter((d) => d.kind === 'videoinput');
+        if (videoInputs.length < 2) {
+          this.facingMode = prevFacing;
+          throw new Error('Only one camera detected on this device');
+        }
+        const currentTrack = this.localStream.getVideoTracks()[0];
+        const currentDeviceId = currentTrack?.getSettings?.().deviceId;
+        const currentIdx = videoInputs.findIndex((d) => d.deviceId === currentDeviceId);
+        const nextDevice = videoInputs[(currentIdx + 1) % videoInputs.length];
+        newStream = await navigator.mediaDevices.getUserMedia({
+          video: { deviceId: { exact: nextDevice.deviceId } },
+        });
+      } catch (err) {
+        this.facingMode = prevFacing;
+        throw err instanceof Error ? err : new Error('Unable to switch camera');
+      }
+    }
+
     const newTrack = newStream.getVideoTracks()[0];
-    if (!newTrack) return;
+    if (!newTrack) {
+      this.facingMode = prevFacing;
+      return;
+    }
 
     const sender = this.pc.getSenders().find((s) => s.track?.kind === 'video');
     if (sender) {

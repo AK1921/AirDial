@@ -271,6 +271,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
               ref={remoteVideoRef}
               autoPlay
               playsInline
+              muted
               style={{ width: '100%', height: '100%', objectFit: 'cover' }}
             />
             <video
