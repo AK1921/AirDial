@@ -5,6 +5,7 @@ import {
   Clock,
   Disc,
   Home,
+  Lock,
   LogOut,
   Menu,
   MessageSquare,
@@ -30,6 +31,7 @@ import { ActiveCallUiState, CallOverlay } from './components/CallOverlay';
 import { CallActivityBarChart, RingProgress } from './components/Charts';
 import { ChatPanel } from './components/ChatPanel';
 import { DialerView } from './components/DialerView';
+import { GroupRoomsPanel } from './components/GroupRoomsPanel';
 import { UserSearchPanel } from './components/UserSearchPanel';
 import { ShinyText } from './components/motion/AnimatedText';
 import { AuroraBackground } from './components/motion/AuroraBackground';
@@ -93,6 +95,7 @@ type NavTab =
   | 'dialer'
   | 'calls'
   | 'messages'
+  | 'rooms'
   | 'nearby'
   | 'recordings'
   | 'notifications'
@@ -128,6 +131,7 @@ export function App() {
   }, [activeChatPeer]);
   const [chatMessages, setChatMessages] = useState<MessageItem[]>([]);
   const [queuedCount, setQueuedCount] = useState(0);
+  const [typingPeers, setTypingPeers] = useState<Record<string, boolean>>({});
   const [featureFlags, setFeatureFlags] = useState<FeatureFlags>(DEFAULT_FEATURE_FLAGS);
   const [messageDraft, setMessageDraft] = useState('');
 
@@ -698,6 +702,23 @@ export function App() {
       }
     );
 
+    socket.on('chat:typing', (payload: { fromVmnId: string; isTyping: boolean }) => {
+      if (!payload?.fromVmnId) return;
+      setTypingPeers((prev) => ({ ...prev, [payload.fromVmnId]: Boolean(payload.isTyping) }));
+    });
+
+    socket.on(
+      'message:reaction',
+      (payload: { messageId: string; reactions: Array<{ emoji: string; byVmnId: string }> }) => {
+        if (!payload?.messageId) return;
+        setChatMessages((prev) =>
+          prev.map((m) =>
+            m.messageId === payload.messageId ? { ...m, reactions: payload.reactions } : m
+          )
+        );
+      }
+    );
+
     return () => {
       stopRingtone();
       engine.cleanup();
@@ -1089,6 +1110,7 @@ export function App() {
     { id: 'dialer', label: 'Dialer', icon: <Phone size={17} /> },
     { id: 'calls', label: 'Calls', icon: <Clock size={17} /> },
     { id: 'messages', label: 'Messages', icon: <MessageSquare size={17} />, badge: unreadChatCount || queuedCount || undefined },
+    { id: 'rooms', label: 'Rooms', icon: <Lock size={17} /> },
     { id: 'nearby', label: 'Nearby', icon: <Radio size={17} /> },
     { id: 'recordings', label: 'Recordings', icon: <Disc size={17} /> },
     { id: 'notifications', label: 'Notifications', icon: <Bell size={17} />, badge: unreadNotifs || undefined },
@@ -1644,12 +1666,31 @@ export function App() {
                 conversations={conversations}
                 contacts={contacts}
                 activeChatPeer={activeChatPeer}
+                peerTyping={Boolean(typingPeers[activeChatPeer])}
                 messages={chatMessages}
                 onSelectPeer={setActiveChatPeer}
                 onStartCall={handleStartCall}
+                onTyping={(isTyping) => {
+                  if (activeChatPeer) {
+                    getSocket()?.emit('chat:typing', { toVmnId: activeChatPeer, isTyping });
+                  }
+                }}
+                onReact={(messageId, emoji) => {
+                  if (activeChatPeer) {
+                    getSocket()?.emit('message:react', {
+                      messageId,
+                      emoji,
+                      peerVmnId: activeChatPeer,
+                    });
+                  }
+                }}
                 onSendMessage={handleSendMessage}
                 onNotify={showToast}
               />
+            )}
+
+            {activeTab === 'rooms' && (
+              <GroupRoomsPanel myVmnId={user.vmnId} onToast={showToast} />
             )}
 
             {activeTab === 'nearby' && (
@@ -2090,6 +2131,15 @@ export function App() {
           onToggleMute={(m) => webrtcRef.current?.setMuted(m)}
           onToggleVideo={(en) => webrtcRef.current?.setVideoEnabled(en)}
           onSwitchCamera={() => webrtcRef.current?.switchCamera()}
+          onToggleScreenShare={async () => {
+            if (!webrtcRef.current) return false;
+            try {
+              return await webrtcRef.current.toggleScreenShare();
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Screen share failed');
+              return false;
+            }
+          }}
           onToggleRecording={handleToggleRecording}
         />
       )}

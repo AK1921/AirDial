@@ -27,6 +27,7 @@ export interface IMessage extends Document {
   attachment?: IMessageAttachment;
   replyTo?: IMessageReplyTo;
   forwardedFrom?: string;
+  reactions?: Array<{ emoji: string; byVmnId: string }>;
   payloadSizeBytes: number;
   status: MessageDeliveryStatus;
   transport: MessageTransport;
@@ -64,6 +65,12 @@ const MessageSchema = new Schema<IMessage>(
       preview: { type: String },
     },
     forwardedFrom: { type: String },
+    reactions: [
+      {
+        emoji: { type: String, maxlength: 8 },
+        byVmnId: { type: String },
+      },
+    ],
     payloadSizeBytes: { type: Number, required: true, default: 0 },
     status: {
       type: String,

@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { getOrCreateDeviceId, setTokens, getTokens, clearTokens } from '../services/api';
 import { LocalCallRecorder } from '../services/recorder';
+import { VoiceNoteRecorder } from '../services/voiceNoteRecorder';
+import {
+  decryptGroupText,
+  encryptGroupText,
+  generateGroupRoomKey,
+  importGroupRoomKey,
+} from '../services/groupRoomService';
 import { VmnWebRtcEngine } from '../services/webrtc';
 import { bluetoothBridge, wifiDirectBridge } from '../services/capacitorBridge';
 import {
@@ -258,6 +265,17 @@ describe('VMN Bluetooth Security & Manager', () => {
       engine.handleIceCandidate({ candidate: 'candidate:1 1 udp 1 127.0.0.1 9 typ host' })
     ).resolves.toBeUndefined();
     engine.cleanup();
+  });
+
+  it('encrypts and decrypts group room messages with exported AES-256-GCM key and instantiates VoiceNoteRecorder', async () => {
+    const vn = new VoiceNoteRecorder();
+    expect(typeof vn.isSupported()).toBe('boolean');
+
+    const { exportedB64 } = await generateGroupRoomKey();
+    const imported = await importGroupRoomKey(exportedB64);
+    const enc = await encryptGroupText(imported, 'Hello Encrypted Room!');
+    const dec = await decryptGroupText(imported, enc.iv, enc.ct);
+    expect(dec).toBe('Hello Encrypted Room!');
   });
 });
 

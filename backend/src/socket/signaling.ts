@@ -13,6 +13,7 @@ import { sendPushNotificationToUser } from '../services/notificationService';
 import { checkAndReserveOutgoingCall, recordConnectedCallUsage } from '../services/usageService';
 import { verifyAccessToken } from '../utils/crypto';
 import { getConversationId } from '../utils/vmnId';
+import { registerGroupRoomHandlers } from './groupRooms';
 
 interface AuthedSocket extends Socket {
   data: {
@@ -531,6 +532,43 @@ export function initSignaling(httpServer: HttpServer): Server {
         });
       }
     );
+
+    socket.on('chat:typing', (data: { toVmnId: string; isTyping: boolean }) => {
+      if (!data?.toVmnId) return;
+      emitToUser(data.toVmnId, 'chat:typing', {
+        fromVmnId: vmnId,
+        isTyping: Boolean(data.isTyping),
+      });
+    });
+
+    socket.on(
+      'message:react',
+      async (data: { messageId: string; emoji: string; peerVmnId: string }) => {
+        const emoji = String(data?.emoji || '').trim();
+        if (!data?.messageId || !emoji || emoji.length > 8) return;
+        const msg = await Message.findOne({
+          messageId: data.messageId,
+          $or: [{ senderVmnId: vmnId }, { recipientVmnId: vmnId }],
+        });
+        if (!msg) return;
+        const current = msg.reactions || [];
+        const existsIdx = current.findIndex((r) => r.byVmnId === vmnId && r.emoji === emoji);
+        if (existsIdx >= 0) {
+          current.splice(existsIdx, 1);
+        } else {
+          current.push({ emoji, byVmnId: vmnId });
+        }
+        msg.reactions = current;
+        await msg.save();
+
+        const payload = { messageId: msg.messageId, reactions: msg.reactions };
+        emitToUser(vmnId, 'message:reaction', payload);
+        if (data.peerVmnId) emitToUser(data.peerVmnId, 'message:reaction', payload);
+      }
+    );
+
+    // Isolated multi-peer encrypted group rooms
+    registerGroupRoomHandlers(io, socket, vmnId);
 
     socket.on('disconnect', async () => {
       const set = onlineUsers.get(vmnId);

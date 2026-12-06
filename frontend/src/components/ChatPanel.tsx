@@ -9,15 +9,18 @@ import {
   FileText,
   Forward,
   MessageSquare,
+  Mic,
   Paperclip,
   Phone,
   Reply,
   Search,
   Send,
   Smile,
+  Square,
   Video,
   X,
 } from 'lucide-react';
+import { VoiceNoteRecorder } from '../services/voiceNoteRecorder';
 import { ContactItem, MessageAttachment, MessageItem, MessageReplyTo } from '../types/vmn';
 
 const STICKERS = [
@@ -38,9 +41,12 @@ interface ChatPanelProps {
   conversations: any[];
   contacts: ContactItem[];
   activeChatPeer: string;
+  peerTyping?: boolean;
   messages: MessageItem[];
   onSelectPeer: (vmnId: string) => void;
   onStartCall: (vmnId: string, type: 'audio' | 'video') => void;
+  onTyping?: (isTyping: boolean) => void;
+  onReact?: (messageId: string, emoji: string) => void;
   onSendMessage: (opts: {
     text: string;
     messageType?: MessageItem['messageType'];
@@ -57,9 +63,12 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   conversations,
   contacts,
   activeChatPeer,
+  peerTyping = false,
   messages,
   onSelectPeer,
   onStartCall,
+  onTyping,
+  onReact,
   onSendMessage,
   onNotify,
 }) => {
@@ -69,7 +78,50 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const [showStickers, setShowStickers] = useState(false);
   const [forwardMsg, setForwardMsg] = useState<MessageItem | null>(null);
   const [forwardTarget, setForwardTarget] = useState('');
+  const [recordingVoice, setRecordingVoice] = useState(false);
+  const [voiceSeconds, setVoiceSeconds] = useState(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const voiceRecRef = useRef<VoiceNoteRecorder>(new VoiceNoteRecorder());
+  const voiceTimerRef = useRef<number | null>(null);
+  const typingTimeoutRef = useRef<number | null>(null);
+
+  const toggleVoiceNote = async () => {
+    if (!activeChatPeer) return;
+    if (!recordingVoice) {
+      try {
+        await voiceRecRef.current.start();
+        setRecordingVoice(true);
+        setVoiceSeconds(0);
+        voiceTimerRef.current = window.setInterval(() => {
+          setVoiceSeconds((s) => s + 1);
+        }, 1000);
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : 'Microphone unavailable');
+      }
+      return;
+    }
+
+    if (voiceTimerRef.current) {
+      clearInterval(voiceTimerRef.current);
+      voiceTimerRef.current = null;
+    }
+    setRecordingVoice(false);
+    try {
+      const note = await voiceRecRef.current.stop();
+      await onSendMessage({
+        text: `🎤 Voice note (${note.durationSeconds}s)`,
+        messageType: 'attachment',
+        attachment: {
+          fileName: `voice-note-${Date.now()}.webm`,
+          mimeType: note.mimeType,
+          sizeBytes: note.sizeBytes,
+          dataUrl: note.dataUrl,
+        },
+      });
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to save voice note');
+    }
+  };
 
   const getPeerLabel = (vmnId: string): { title: string; subtitle: string; initials: string } => {
     const c = contacts.find((ct) => ct.contactVmnId === vmnId);
@@ -257,8 +309,12 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               <div style={{ fontWeight: 700, fontSize: 14 }}>
                 {activeChatPeer ? getPeerLabel(activeChatPeer).title : 'Select a conversation'}
               </div>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                {activeChatPeer ? getPeerLabel(activeChatPeer).subtitle : 'Enter an AirDial ID on the left'}
+              <div style={{ fontSize: 11, color: peerTyping ? 'var(--success)' : 'var(--text-muted)', fontWeight: peerTyping ? 600 : 400 }}>
+                {peerTyping
+                  ? 'Typing...'
+                  : activeChatPeer
+                    ? getPeerLabel(activeChatPeer).subtitle
+                    : 'Enter an AirDial ID on the left'}
               </div>
             </div>
           </div>
@@ -289,6 +345,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           {messages.map((m) => {
             const mine = m.senderVmnId === myVmnId;
             const isImg = m.attachment?.mimeType?.startsWith('image/');
+            const isAudio = m.attachment?.mimeType?.startsWith('audio/');
+            const reactionCounts = (m.reactions || []).reduce<Record<string, number>>((acc, r) => {
+              acc[r.emoji] = (acc[r.emoji] || 0) + 1;
+              return acc;
+            }, {});
             return (
               <div
                 key={m.messageId}
@@ -319,6 +380,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                         alt={m.attachment.fileName}
                         style={{ maxWidth: 240, maxHeight: 220, borderRadius: 10, objectFit: 'cover' }}
                       />
+                    )}
+                    {isAudio && (
+                      <audio controls src={m.attachment.dataUrl} style={{ maxWidth: 240, height: 36 }} />
                     )}
                     <div
                       style={{
@@ -368,9 +432,43 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   </div>
                 )}
 
+                {Object.keys(reactionCounts).length > 0 && (
+                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
+                    {Object.entries(reactionCounts).map(([emoji, count]) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() => onReact?.(m.messageId, emoji)}
+                        style={{
+                          fontSize: 11,
+                          padding: '1px 6px',
+                          borderRadius: 999,
+                          border: '1px solid rgba(255,255,255,0.2)',
+                          background: 'rgba(0,0,0,0.25)',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {emoji} {count > 1 ? count : ''}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 <div className="vmn-bubble-meta">
                   <span>{new Date(m.clientCreatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                   {mine && renderStatusTick(m.status)}
+                  {onReact &&
+                    ['👍', '❤️', '😂', '🔥'].map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        className="vmn-msg-action"
+                        title={`React ${emoji}`}
+                        onClick={() => onReact(m.messageId, emoji)}
+                      >
+                        {emoji}
+                      </button>
+                    ))}
                   <button
                     type="button"
                     className="vmn-msg-action"
@@ -490,9 +588,26 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             className="vmn-input"
             placeholder="Type a message..."
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              if (onTyping && activeChatPeer) {
+                onTyping(true);
+                if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+                typingTimeoutRef.current = window.setTimeout(() => onTyping(false), 1800);
+              }
+            }}
             disabled={!activeChatPeer}
           />
+          <button
+            type="button"
+            className={`vmn-btn ${recordingVoice ? 'vmn-btn-danger' : ''}`}
+            disabled={!activeChatPeer}
+            onClick={toggleVoiceNote}
+            title={recordingVoice ? 'Stop & send voice note' : 'Record voice note'}
+          >
+            {recordingVoice ? <Square size={14} /> : <Mic size={16} />}
+            {recordingVoice ? ` ${voiceSeconds}s` : ''}
+          </button>
           <button type="submit" className="vmn-btn vmn-btn-primary" disabled={!activeChatPeer}>
             <Send size={15} />
           </button>

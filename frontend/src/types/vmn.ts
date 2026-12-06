@@ -144,6 +144,7 @@ export interface MessageItem {
   attachment?: MessageAttachment;
   replyTo?: MessageReplyTo;
   forwardedFrom?: string;
+  reactions?: Array<{ emoji: string; byVmnId: string }>;
   status: MessageStatus;
   transport: 'internet' | 'wifi-direct' | 'bluetooth';
   retryCount: number;

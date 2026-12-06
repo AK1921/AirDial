@@ -5,6 +5,8 @@ import {
   Mic,
   MicOff,
   Minimize2,
+  MonitorOff,
+  MonitorUp,
   Phone,
   PhoneOff,
   RefreshCw,
@@ -39,6 +41,7 @@ interface CallOverlayProps {
   onToggleMute: (muted: boolean) => void;
   onToggleVideo: (enabled: boolean) => void;
   onSwitchCamera: () => void;
+  onToggleScreenShare?: () => Promise<boolean>;
   onToggleRecording: () => void;
 }
 
@@ -54,10 +57,12 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   onToggleMute,
   onToggleVideo,
   onSwitchCamera,
+  onToggleScreenShare,
   onToggleRecording,
 }) => {
   const [muted, setMuted] = useState(false);
   const [videoOn, setVideoOn] = useState(call.type === 'video');
+  const [screenSharing, setScreenSharing] = useState(false);
   const [audioOutputs, setAudioOutputs] = useState<MediaDeviceInfo[]>([]);
   const [selectedOutputIdx, setSelectedOutputIdx] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -383,6 +388,24 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
               >
                 <RefreshCw size={16} /> Flip
               </button>
+              {onToggleScreenShare && (
+                <button
+                  type="button"
+                  className="vmn-btn"
+                  style={{
+                    background: screenSharing ? '#2563eb' : 'rgba(255,255,255,0.12)',
+                    color: '#fff',
+                    border: 'none',
+                  }}
+                  onClick={async () => {
+                    const active = await onToggleScreenShare();
+                    setScreenSharing(active);
+                  }}
+                >
+                  {screenSharing ? <MonitorOff size={16} /> : <MonitorUp size={16} />}{' '}
+                  {screenSharing ? 'Stop Share' : 'Share Screen'}
+                </button>
+              )}
             </>
           )}
 

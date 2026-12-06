@@ -51,6 +51,8 @@ const defaultSocketSignaling: WebRtcSignalingTransport = {
 export class VmnWebRtcEngine {
   private pc: RTCPeerConnection | null = null;
   private localStream: MediaStream | null = null;
+  private screenStream: MediaStream | null = null;
+  private isScreenSharing = false;
   private remoteStream: MediaStream | null = null;
   private callId = '';
   private peerVmnId = '';
@@ -251,6 +253,58 @@ export class VmnWebRtcEngine {
     this.callbacks.onLocalStream(this.localStream);
   }
 
+  async toggleScreenShare(): Promise<boolean> {
+    if (!this.pc || !this.localStream) return false;
+    const sender = this.pc.getSenders().find((s) => s.track?.kind === 'video');
+    if (!sender) {
+      throw new Error('Screen sharing is only available in video calls');
+    }
+
+    if (this.isScreenSharing) {
+      this.stopScreenShareInternal(sender);
+      return false;
+    }
+
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      throw new Error('Screen sharing is not supported in this browser/device');
+    }
+
+    const displayStream = await navigator.mediaDevices.getDisplayMedia({
+      video: true,
+      audio: false,
+    });
+    const screenTrack = displayStream.getVideoTracks()[0];
+    if (!screenTrack) return false;
+
+    this.screenStream = displayStream;
+    this.isScreenSharing = true;
+    await sender.replaceTrack(screenTrack);
+    this.callbacks.onLocalStream(displayStream);
+
+    screenTrack.onended = () => {
+      if (this.isScreenSharing) {
+        const currentSender = this.pc?.getSenders().find((s) => s.track?.kind === 'video');
+        this.stopScreenShareInternal(currentSender);
+      }
+    };
+    return true;
+  }
+
+  private stopScreenShareInternal(sender?: RTCRtpSender) {
+    if (this.screenStream) {
+      this.screenStream.getTracks().forEach((t) => t.stop());
+      this.screenStream = null;
+    }
+    this.isScreenSharing = false;
+    const camTrack = this.localStream?.getVideoTracks()[0];
+    if (sender && camTrack) {
+      void sender.replaceTrack(camTrack);
+    }
+    if (this.localStream) {
+      this.callbacks.onLocalStream(this.localStream);
+    }
+  }
+
   getCombinedRecordingStream(): MediaStream | null {
     const tracks: MediaStreamTrack[] = [];
     this.localStream?.getTracks().forEach((t) => tracks.push(t));
@@ -279,6 +333,11 @@ export class VmnWebRtcEngine {
   }
 
   cleanup() {
+    if (this.screenStream) {
+      this.screenStream.getTracks().forEach((t) => t.stop());
+      this.screenStream = null;
+    }
+    this.isScreenSharing = false;
     if (this.localStream) {
       this.localStream.getTracks().forEach((t) => t.stop());
       this.localStream = null;
