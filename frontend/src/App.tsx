@@ -116,8 +116,17 @@ export function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(
     () => (localStorage.getItem('vmn_theme') as 'light' | 'dark') || 'dark'
   );
-  const [activeTab, setActiveTab] = useState<NavTab>('home');
-  const [pendingRoomInvite, setPendingRoomInvite] = useState<{ roomId: string; roomKey?: string } | null>(null);
+  const [pendingRoomInvite, setPendingRoomInvite] = useState<{ roomId: string; roomKey?: string } | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const roomParam = params.get('room');
+    if (!roomParam) return null;
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    return { roomId: roomParam.trim().toUpperCase(), roomKey: hashParams.get('key') || undefined };
+  });
+  const [activeTab, setActiveTab] = useState<NavTab>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('room') ? 'rooms' : 'home';
+  });
   const [socketConnected, setSocketConnected] = useState(false);
   const [networkOnline, setNetworkOnline] = useState(navigator.onLine);
 
@@ -1706,6 +1715,16 @@ export function App() {
                 onToast={showToast}
                 initialRoomId={pendingRoomInvite?.roomId}
                 initialRoomKey={pendingRoomInvite?.roomKey}
+                contacts={contacts
+                  .filter((c) => c.status === 'accepted')
+                  .map((c) => ({
+                    contactVmnId: c.contactVmnId,
+                    displayName: c.nickname || c.peer?.displayName || c.contactVmnId,
+                  }))}
+                onSendInAppInvite={(targetVmnId, inviteText) => {
+                  void handleSendMessage({ text: inviteText, targetPeerVmnId: targetVmnId });
+                  showToast(`Meet invite sent to ${targetVmnId}`);
+                }}
               />
             )}
 

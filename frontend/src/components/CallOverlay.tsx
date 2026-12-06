@@ -143,6 +143,124 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   };
 
   if (minimized) {
+    if (call.type === 'video') {
+      return (
+        <>
+          <audio ref={remoteAudioRef} autoPlay playsInline />
+          <div
+            style={{
+              position: 'fixed',
+              bottom: 76,
+              right: 16,
+              zIndex: 60,
+              width: 248,
+              background: '#0f172a',
+              color: '#f8fafc',
+              borderRadius: 16,
+              overflow: 'hidden',
+              boxShadow: '0 14px 36px rgba(0,0,0,0.45)',
+              border: '1px solid rgba(255,255,255,0.16)',
+            }}
+          >
+            <div
+              style={{ position: 'relative', width: '100%', height: 150, background: '#030712', cursor: 'pointer' }}
+              onClick={onToggleMinimize}
+              title="Tap to expand video call"
+            >
+              <video
+                ref={remoteVideoRef}
+                autoPlay
+                playsInline
+                muted
+                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+              />
+              <video
+                ref={localVideoRef}
+                autoPlay
+                playsInline
+                muted
+                style={{
+                  position: 'absolute',
+                  bottom: 8,
+                  right: 8,
+                  width: 56,
+                  height: 76,
+                  objectFit: 'cover',
+                  borderRadius: 8,
+                  border: '1.5px solid rgba(255,255,255,0.45)',
+                  background: '#000',
+                }}
+              />
+              <div
+                style={{
+                  position: 'absolute',
+                  top: 8,
+                  left: 8,
+                  padding: '2px 8px',
+                  borderRadius: 999,
+                  background: 'rgba(15, 23, 42, 0.78)',
+                  fontSize: 11,
+                  fontWeight: 600,
+                }}
+              >
+                {call.peerName} · {call.state === 'connected' ? formatDuration(elapsedSec) : call.state}
+              </div>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-around',
+                alignItems: 'center',
+                padding: '8px 6px',
+                background: '#111827',
+              }}
+            >
+              <button
+                type="button"
+                className={`vmn-btn ${muted ? 'vmn-btn-danger' : ''}`}
+                style={{ padding: 6, borderRadius: 999 }}
+                onClick={() => {
+                  const next = !muted;
+                  setMuted(next);
+                  onToggleMute(next);
+                }}
+                title={muted ? 'Unmute' : 'Mute'}
+              >
+                {muted ? <MicOff size={14} /> : <Mic size={14} />}
+              </button>
+              <button
+                type="button"
+                className="vmn-btn"
+                style={{ padding: 6, borderRadius: 999 }}
+                onClick={onSwitchCamera}
+                title="Flip camera"
+              >
+                <RefreshCw size={14} />
+              </button>
+              <button
+                type="button"
+                className="vmn-btn"
+                style={{ padding: 6, borderRadius: 999 }}
+                onClick={onToggleMinimize}
+                title="Expand call"
+              >
+                <Maximize2 size={14} />
+              </button>
+              <button
+                type="button"
+                className="vmn-btn vmn-btn-danger"
+                style={{ padding: 6, borderRadius: 999 }}
+                onClick={onEnd}
+                title="End call"
+              >
+                <PhoneOff size={14} />
+              </button>
+            </div>
+          </div>
+        </>
+      );
+    }
+
     return (
       <>
         <audio ref={remoteAudioRef} autoPlay playsInline />
@@ -150,28 +268,66 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
           style={{
             position: 'fixed',
             bottom: 76,
-            right: 20,
+            right: 16,
             zIndex: 60,
-            background: 'var(--primary)',
+            background: '#0f172a',
             color: '#fff',
-            padding: '10px 14px',
-            borderRadius: 14,
-            boxShadow: 'var(--shadow)',
+            padding: '10px 12px',
+            borderRadius: 16,
+            boxShadow: '0 12px 30px rgba(0,0,0,0.4)',
+            border: '1px solid rgba(56, 189, 248, 0.35)',
             display: 'flex',
             alignItems: 'center',
-            gap: 12,
+            gap: 10,
           }}
         >
-          <div>
+          <div
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: '50%',
+              background: 'var(--primary)',
+              display: 'grid',
+              placeItems: 'center',
+              fontSize: 13,
+              fontWeight: 700,
+              flexShrink: 0,
+            }}
+          >
+            {call.peerName.slice(0, 2).toUpperCase()}
+          </div>
+          <div style={{ minWidth: 86, cursor: 'pointer' }} onClick={onToggleMinimize}>
             <div style={{ fontSize: 13, fontWeight: 700 }}>{call.peerName}</div>
-            <div style={{ fontSize: 11, opacity: 0.9 }}>
-              {call.state === 'connected' ? formatDuration(elapsedSec) : call.state}
+            <div style={{ fontSize: 11, color: '#94a3b8' }}>
+              Audio · {call.state === 'connected' ? formatDuration(elapsedSec) : call.state}
             </div>
           </div>
           <button
             type="button"
+            className={`vmn-btn ${muted ? 'vmn-btn-danger' : ''}`}
+            style={{ padding: 6, borderRadius: 999 }}
+            onClick={() => {
+              const next = !muted;
+              setMuted(next);
+              onToggleMute(next);
+            }}
+            title={muted ? 'Unmute' : 'Mute'}
+          >
+            {muted ? <MicOff size={14} /> : <Mic size={14} />}
+          </button>
+          <button
+            type="button"
             className="vmn-btn"
-            style={{ padding: 6 }}
+            style={{ padding: 6, borderRadius: 999 }}
+            onClick={cycleAudioOutput}
+            title="Switch speaker / output"
+          >
+            <Volume2 size={14} />
+          </button>
+          <button
+            type="button"
+            className="vmn-btn"
+            style={{ padding: 6, borderRadius: 999 }}
             onClick={onToggleMinimize}
             title="Return to call"
           >
@@ -180,7 +336,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
           <button
             type="button"
             className="vmn-btn vmn-btn-danger"
-            style={{ padding: 6 }}
+            style={{ padding: 6, borderRadius: 999 }}
             onClick={onEnd}
             title="End call"
           >

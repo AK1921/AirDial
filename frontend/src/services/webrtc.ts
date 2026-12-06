@@ -231,11 +231,27 @@ export class VmnWebRtcEngine {
     });
   }
 
+  private getVideoSender(): RTCRtpSender | undefined {
+    if (!this.pc) return undefined;
+    return (
+      this.pc.getSenders().find((s) => s.track?.kind === 'video') ||
+      this.pc.getTransceivers().find((t) => t.receiver.track?.kind === 'video')?.sender
+    );
+  }
+
   async switchCamera(): Promise<void> {
     if (this.callType !== 'video' || !this.pc || !this.localStream) return;
+    const sender = this.getVideoSender();
+    if (this.isScreenSharing) {
+      this.stopScreenShareInternal(sender);
+    }
+
     const prevFacing = this.facingMode;
     const nextFacing = prevFacing === 'user' ? 'environment' : 'user';
     this.facingMode = nextFacing;
+
+    const prevTracks = this.localStream.getVideoTracks();
+    const prevDeviceId = prevTracks[0]?.getSettings?.().deviceId;
 
     let newStream: MediaStream | null = null;
     try {
@@ -243,40 +259,58 @@ export class VmnWebRtcEngine {
         video: { facingMode: { exact: nextFacing } },
       });
     } catch {
-      // Fallback: cycle through enumerated videoinput devices (works on laptops with USB cams)
+      // On many Android phones/WebViews, the active camera must be stopped before opening the other camera
+      prevTracks.forEach((t) => t.stop());
       try {
-        const devices = await navigator.mediaDevices.enumerateDevices();
-        const videoInputs = devices.filter((d) => d.kind === 'videoinput');
-        if (videoInputs.length < 2) {
-          this.facingMode = prevFacing;
-          throw new Error('Only one camera detected on this device');
-        }
-        const currentTrack = this.localStream.getVideoTracks()[0];
-        const currentDeviceId = currentTrack?.getSettings?.().deviceId;
-        const currentIdx = videoInputs.findIndex((d) => d.deviceId === currentDeviceId);
-        const nextDevice = videoInputs[(currentIdx + 1) % videoInputs.length];
         newStream = await navigator.mediaDevices.getUserMedia({
-          video: { deviceId: { exact: nextDevice.deviceId } },
+          video: { facingMode: { exact: nextFacing } },
         });
-      } catch (err) {
-        this.facingMode = prevFacing;
-        throw err instanceof Error ? err : new Error('Unable to switch camera');
+      } catch {
+        try {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const videoInputs = devices.filter((d) => d.kind === 'videoinput');
+          if (videoInputs.length >= 2) {
+            const currentIdx = videoInputs.findIndex((d) => d.deviceId === prevDeviceId);
+            const nextDevice = videoInputs[(currentIdx + 1) % videoInputs.length];
+            newStream = await navigator.mediaDevices.getUserMedia({
+              video: { deviceId: { exact: nextDevice.deviceId } },
+            });
+          }
+        } catch {
+          // Fall through to restore previous camera
+        }
       }
     }
 
-    const newTrack = newStream.getVideoTracks()[0];
+    const newTrack = newStream?.getVideoTracks()[0];
     if (!newTrack) {
       this.facingMode = prevFacing;
-      return;
+      // Restore previous camera if we stopped it while probing
+      if (prevTracks.every((t) => t.readyState === 'ended')) {
+        try {
+          const restored = await navigator.mediaDevices.getUserMedia({
+            video: prevDeviceId ? { deviceId: { ideal: prevDeviceId } } : { facingMode: prevFacing },
+          });
+          const restoredTrack = restored.getVideoTracks()[0];
+          if (restoredTrack) {
+            prevTracks.forEach((t) => this.localStream?.removeTrack(t));
+            this.localStream.addTrack(restoredTrack);
+            if (sender) await sender.replaceTrack(restoredTrack);
+            this.callbacks.onLocalStream(this.localStream);
+          }
+        } catch {
+          // Ignore restore failure
+        }
+      }
+      throw new Error('No secondary camera available on this device');
     }
 
-    const sender = this.pc.getSenders().find((s) => s.track?.kind === 'video');
     if (sender) {
       await sender.replaceTrack(newTrack);
     }
 
-    this.localStream.getVideoTracks().forEach((t) => {
-      t.stop();
+    prevTracks.forEach((t) => {
+      if (t.readyState !== 'ended') t.stop();
       this.localStream?.removeTrack(t);
     });
     this.localStream.addTrack(newTrack);
@@ -285,7 +319,7 @@ export class VmnWebRtcEngine {
 
   async toggleScreenShare(): Promise<boolean> {
     if (!this.pc || !this.localStream) return false;
-    const sender = this.pc.getSenders().find((s) => s.track?.kind === 'video');
+    const sender = this.getVideoSender();
     if (!sender) {
       throw new Error('Screen sharing is only available in video calls');
     }
@@ -296,13 +330,22 @@ export class VmnWebRtcEngine {
     }
 
     if (!navigator.mediaDevices?.getDisplayMedia) {
-      throw new Error('Screen sharing is not supported in this browser/device');
+      throw new Error('Screen sharing is not supported in this browser/WebView');
     }
 
-    const displayStream = await navigator.mediaDevices.getDisplayMedia({
-      video: true,
-      audio: false,
-    });
+    let displayStream: MediaStream;
+    try {
+      displayStream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: false,
+      });
+    } catch (err) {
+      if (err instanceof Error && err.name === 'NotAllowedError') {
+        throw new Error('Screen share cancelled or permission denied');
+      }
+      throw err instanceof Error ? err : new Error('Unable to start screen share');
+    }
+
     const screenTrack = displayStream.getVideoTracks()[0];
     if (!screenTrack) return false;
 
@@ -313,8 +356,7 @@ export class VmnWebRtcEngine {
 
     screenTrack.onended = () => {
       if (this.isScreenSharing) {
-        const currentSender = this.pc?.getSenders().find((s) => s.track?.kind === 'video');
-        this.stopScreenShareInternal(currentSender);
+        this.stopScreenShareInternal(this.getVideoSender());
       }
     };
     return true;

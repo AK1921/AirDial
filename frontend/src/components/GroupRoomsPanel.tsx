@@ -10,6 +10,7 @@ import {
   PhoneOff,
   Plus,
   Send,
+  Share2,
   ShieldCheck,
   Users,
   Video,
@@ -43,6 +44,8 @@ interface GroupRoomsPanelProps {
   onToast: (msg: string) => void;
   initialRoomId?: string;
   initialRoomKey?: string;
+  contacts?: Array<{ contactVmnId: string; displayName: string }>;
+  onSendInAppInvite?: (targetVmnId: string, inviteText: string) => void;
 }
 
 const RemoteTileMedia: React.FC<{ stream: MediaStream | null; label: string }> = ({
@@ -99,6 +102,8 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
   onToast,
   initialRoomId,
   initialRoomKey,
+  contacts = [],
+  onSendInAppInvite,
 }) => {
   const [roomIdInput, setRoomIdInput] = useState(initialRoomId || '');
   const [roomKeyInput, setRoomKeyInput] = useState(initialRoomKey || '');
@@ -112,6 +117,9 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
   const [screenSharing, setScreenSharing] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [unreadChat, setUnreadChat] = useState(0);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [inAppTarget, setInAppTarget] = useState('');
+  const [creatingRoom, setCreatingRoom] = useState(false);
 
   const roomKeyRef = useRef<CryptoKey | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -120,11 +128,24 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const iceServersRef = useRef<RTCIceServer[]>([{ urls: 'stun:stun.l.google.com:19302' }]);
+  const chatOpenRef = useRef(chatOpen);
+  useEffect(() => {
+    chatOpenRef.current = chatOpen;
+  }, [chatOpen]);
 
   useEffect(() => {
     if (initialRoomId) setRoomIdInput(initialRoomId);
     if (initialRoomKey) setRoomKeyInput(initialRoomKey);
   }, [initialRoomId, initialRoomKey]);
+
+  useEffect(() => {
+    if (!activeRoomId || !localVideoRef.current) return;
+    const stream = screenSharing ? screenStreamRef.current : localStreamRef.current;
+    if (stream) {
+      localVideoRef.current.srcObject = stream;
+      void localVideoRef.current.play().catch(() => undefined);
+    }
+  }, [activeRoomId, screenSharing]);
 
   const stopScreenShare = () => {
     screenStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -286,6 +307,9 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
             ? prev
             : [...prev, { messageId: p.messageId, senderVmnId: p.senderVmnId, text, ts: p.ts }]
         );
+        if (!chatOpenRef.current) {
+          setUnreadChat((c) => c + 1);
+        }
       } catch {
         // Wrong key or tampered frame
       }
@@ -326,10 +350,26 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
         // Keep STUN fallback
       }
 
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+      let stream: MediaStream | null = null;
+      if (navigator.mediaDevices?.getUserMedia) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+          setCamOn(true);
+        } catch {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+            setCamOn(false);
+            onToast('Camera unavailable — joined room with audio only');
+          } catch {
+            setCamOn(false);
+            setMuted(true);
+            onToast('Mic/Camera blocked — joined in chat & listen-only mode');
+          }
+        }
+      }
       localStreamRef.current = stream;
-      cameraTrackRef.current = stream.getVideoTracks()[0] || null;
-      if (localVideoRef.current) {
+      cameraTrackRef.current = stream?.getVideoTracks()[0] || null;
+      if (localVideoRef.current && stream) {
         localVideoRef.current.srcObject = stream;
       }
 
@@ -360,11 +400,23 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
   };
 
   const handleCreateRoom = async () => {
-    const roomId = `ROOM-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
-    const { exportedB64 } = await generateGroupRoomKey();
-    setRoomIdInput(roomId);
-    setRoomKeyInput(exportedB64);
-    await joinOrCreate(roomId, exportedB64);
+    if (creatingRoom) return;
+    setCreatingRoom(true);
+    try {
+      const roomId = `ROOM-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+      const { exportedB64 } = await generateGroupRoomKey();
+      setRoomIdInput(roomId);
+      setRoomKeyInput(exportedB64);
+      await joinOrCreate(roomId, exportedB64);
+    } catch (err) {
+      onToast(
+        err instanceof Error
+          ? err.message
+          : 'Unable to create encrypted room (requires HTTPS/localhost WebCrypto)'
+      );
+    } finally {
+      setCreatingRoom(false);
+    }
   };
 
   const handleToggleScreenShare = async () => {
@@ -409,6 +461,38 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
     onToast('Meet invite link copied! Share it to let anyone join in 1 click.');
   };
 
+  const handleShareWhatsApp = () => {
+    const url = buildInviteUrl();
+    const text = `Join my encrypted AirDial Meet room (${activeRoomId}):\n${url}`;
+    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
+  };
+
+  const handleNativeShare = async () => {
+    const url = buildInviteUrl();
+    const text = `Join my encrypted AirDial Meet room (${activeRoomId})`;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: 'AirDial Encrypted Meet', text, url });
+        return;
+      } catch {
+        // Cancelled or unsupported — fallback to clipboard
+      }
+    }
+    handleCopyInviteLink();
+  };
+
+  const handleSendInApp = () => {
+    const target = inAppTarget.trim();
+    if (!target || !onSendInAppInvite) return;
+    const url = buildInviteUrl();
+    onSendInAppInvite(
+      target,
+      `📹 Join my encrypted AirDial Meet room (${activeRoomId}): ${url}`
+    );
+    setShareOpen(false);
+    setInAppTarget('');
+  };
+
   const handleSendGroupMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeRoomId || !roomKeyRef.current || !draft.trim()) return;
@@ -426,6 +510,35 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
   if (!activeRoomId) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        {initialRoomId && initialRoomKey && (
+          <div
+            className="vmn-card"
+            style={{
+              background: 'rgba(16, 185, 129, 0.14)',
+              border: '1px solid rgba(16, 185, 129, 0.4)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 12,
+            }}
+          >
+            <div>
+              <strong style={{ fontSize: 15 }}>You were invited to {initialRoomId}</strong>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                Room ID &amp; E2EE key loaded from your invite link.
+              </div>
+            </div>
+            <button
+              type="button"
+              className="vmn-btn vmn-btn-primary"
+              onClick={() => joinOrCreate(initialRoomId, initialRoomKey)}
+            >
+              Join Invited Meeting
+            </button>
+          </div>
+        )}
+
         <div
           className="vmn-card"
           style={{
@@ -443,11 +556,16 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
               <ShieldCheck size={20} color="#38bdf8" /> Encrypted Group Meet Rooms
             </h2>
             <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>
-              Start an instant E2EE video meeting, copy a 1-click invite link, share your screen, and discuss in live encrypted chat.
+              Start an instant E2EE video meeting, share via WhatsApp/in-app/link, share your screen, and discuss in live encrypted chat.
             </p>
           </div>
-          <button type="button" className="vmn-btn vmn-btn-primary" onClick={handleCreateRoom}>
-            <Plus size={16} /> New Instant Meeting
+          <button
+            type="button"
+            className="vmn-btn vmn-btn-primary"
+            disabled={creatingRoom}
+            onClick={handleCreateRoom}
+          >
+            <Plus size={16} /> {creatingRoom ? 'Starting...' : 'New Instant Meeting'}
           </button>
         </div>
 
@@ -547,8 +665,34 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
             style={{ background: 'rgba(56, 189, 248, 0.16)', color: '#7dd3fc', borderColor: 'rgba(56, 189, 248, 0.35)' }}
             onClick={handleCopyInviteLink}
           >
-            <Link2 size={14} /> Copy Meet Link
+            <Link2 size={14} /> Copy Link
           </button>
+          <button
+            type="button"
+            className="vmn-btn"
+            style={{ background: 'rgba(34, 197, 94, 0.18)', color: '#86efac', borderColor: 'rgba(34, 197, 94, 0.35)' }}
+            onClick={handleShareWhatsApp}
+          >
+            WhatsApp
+          </button>
+          <button
+            type="button"
+            className="vmn-btn"
+            style={{ background: 'rgba(255,255,255,0.08)', color: '#e2e8f0', borderColor: 'rgba(255,255,255,0.15)' }}
+            onClick={handleNativeShare}
+          >
+            <Share2 size={14} /> Share
+          </button>
+          {onSendInAppInvite && (
+            <button
+              type="button"
+              className="vmn-btn"
+              style={{ background: 'rgba(139, 92, 246, 0.2)', color: '#c4b5fd', borderColor: 'rgba(139, 92, 246, 0.4)' }}
+              onClick={() => setShareOpen((s) => !s)}
+            >
+              <Send size={14} /> Send in App
+            </button>
+          )}
           <button
             type="button"
             className="vmn-btn"
@@ -558,10 +702,57 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
               onToast('Room ID & Key copied');
             }}
           >
-            <Copy size={14} /> Copy ID &amp; Key
+            <Copy size={14} /> ID &amp; Key
           </button>
         </div>
       </div>
+
+      {shareOpen && onSendInAppInvite && (
+        <div
+          style={{
+            display: 'flex',
+            gap: 8,
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            padding: '10px 12px',
+            borderRadius: 12,
+            background: 'rgba(255,255,255,0.06)',
+            border: '1px solid rgba(255,255,255,0.12)',
+          }}
+        >
+          <span style={{ fontSize: 12, color: '#cbd5e1', fontWeight: 600 }}>Send Meet link in AirDial:</span>
+          {contacts.length > 0 && (
+            <select
+              className="vmn-input"
+              style={{ maxWidth: 210, padding: '6px 10px' }}
+              value={inAppTarget}
+              onChange={(e) => setInAppTarget(e.target.value)}
+            >
+              <option value="">Select a contact...</option>
+              {contacts.map((c) => (
+                <option key={c.contactVmnId} value={c.contactVmnId}>
+                  {c.displayName} ({c.contactVmnId})
+                </option>
+              ))}
+            </select>
+          )}
+          <input
+            className="vmn-input"
+            style={{ maxWidth: 200, padding: '6px 10px' }}
+            placeholder="Or enter VMN ID..."
+            value={inAppTarget}
+            onChange={(e) => setInAppTarget(e.target.value)}
+          />
+          <button
+            type="button"
+            className="vmn-btn vmn-btn-primary"
+            disabled={!inAppTarget.trim()}
+            onClick={handleSendInApp}
+          >
+            <Send size={13} /> Send Invite
+          </button>
+        </div>
+      )}
 
       {/* Main Stage: Video Grid + Collapsible Discuss Drawer */}
       <div
