@@ -1,12 +1,27 @@
 import { apiRequest } from './api';
 import { getSocket } from './socket';
 
+export interface NetworkQualityStats {
+  quality: 'excellent' | 'good' | 'fair' | 'poor' | 'unknown';
+  rttMs?: number;
+  packetLossPct?: number;
+  jitterMs?: number;
+  iceType: 'direct' | 'turn' | 'unknown';
+}
+
 export interface WebRtcCallbacks {
   onLocalStream: (stream: MediaStream) => void;
   onRemoteStream: (stream: MediaStream) => void;
   onMediaConnected: (iceType: 'direct' | 'turn' | 'unknown') => void;
   onReconnecting: () => void;
   onFailed: (reason: string) => void;
+  onNetworkStats?: (stats: NetworkQualityStats) => void;
+  onFileReceived?: (file: {
+    fileName: string;
+    mimeType: string;
+    sizeBytes: number;
+    dataUrl: string;
+  }) => void;
 }
 
 export interface WebRtcSignalingTransport {
@@ -63,6 +78,16 @@ export class VmnWebRtcEngine {
   private signaling: WebRtcSignalingTransport;
   private pendingOffer: RTCSessionDescriptionInit | null = null;
   private pendingCandidates: RTCIceCandidateInit[] = [];
+  private statsTimer: number | null = null;
+  private userMuted = false;
+  private userVideoEnabled = true;
+  private isHeld = false;
+  private lastIceType: 'direct' | 'turn' | 'unknown' = 'unknown';
+  private fileChannel: RTCDataChannel | null = null;
+  private incomingFileBuffers = new Map<
+    string,
+    { fileName: string; mimeType: string; sizeBytes: number; totalChunks: number; chunks: string[] }
+  >();
 
   constructor(callbacks: WebRtcCallbacks, signaling: WebRtcSignalingTransport = defaultSocketSignaling) {
     this.callbacks = callbacks;
@@ -145,8 +170,10 @@ export class VmnWebRtcEngine {
       if ((state === 'connected' || state === 'completed') && !this.mediaVerified) {
         this.mediaVerified = true;
         const iceType = await this.detectIceType();
+        this.lastIceType = iceType;
         this.signaling.sendMediaVerified(this.callId, iceType);
         this.callbacks.onMediaConnected(iceType);
+        this.startStatsMonitor();
       } else if (state === 'disconnected') {
         this.callbacks.onReconnecting();
         this.signaling.sendReconnecting(this.callId);
@@ -159,13 +186,22 @@ export class VmnWebRtcEngine {
     };
 
     if (isInitiator) {
+      const dc = this.pc.createDataChannel('vmn-file-transfer');
+      this.setupFileDataChannel(dc);
       const offer = await this.pc.createOffer();
       await this.pc.setLocalDescription(offer);
       this.signaling.sendOffer(this.callId, this.peerVmnId, offer);
-    } else if (this.pendingOffer) {
-      const queuedOffer = this.pendingOffer;
-      this.pendingOffer = null;
-      await this.handleOffer(queuedOffer);
+    } else {
+      this.pc.ondatachannel = (ev) => {
+        if (ev.channel.label === 'vmn-file-transfer') {
+          this.setupFileDataChannel(ev.channel);
+        }
+      };
+      if (this.pendingOffer) {
+        const queuedOffer = this.pendingOffer;
+        this.pendingOffer = null;
+        await this.handleOffer(queuedOffer);
+      }
     }
   }
 
@@ -220,15 +256,51 @@ export class VmnWebRtcEngine {
   }
 
   setMuted(muted: boolean) {
+    this.userMuted = muted;
     this.localStream?.getAudioTracks().forEach((t) => {
-      t.enabled = !muted;
+      t.enabled = !muted && !this.isHeld;
     });
   }
 
   setVideoEnabled(enabled: boolean) {
+    this.userVideoEnabled = enabled;
     this.localStream?.getVideoTracks().forEach((t) => {
-      t.enabled = enabled;
+      t.enabled = enabled && !this.isHeld;
     });
+  }
+
+  setHeld(held: boolean) {
+    this.isHeld = held;
+    this.localStream?.getAudioTracks().forEach((t) => {
+      t.enabled = !held && !this.userMuted;
+    });
+    this.localStream?.getVideoTracks().forEach((t) => {
+      t.enabled = !held && this.userVideoEnabled;
+    });
+  }
+
+  async setVideoQuality(preset: 'auto' | '720p' | '360p'): Promise<void> {
+    const sender = this.getVideoSender();
+    if (!sender) return;
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) {
+        params.encodings = [{}];
+      }
+      if (preset === '360p') {
+        params.encodings[0].maxBitrate = 450_000;
+        params.encodings[0].scaleResolutionDownBy = 2;
+      } else if (preset === '720p') {
+        params.encodings[0].maxBitrate = 1_500_000;
+        params.encodings[0].scaleResolutionDownBy = 1;
+      } else {
+        delete params.encodings[0].maxBitrate;
+        delete params.encodings[0].scaleResolutionDownBy;
+      }
+      await sender.setParameters(params);
+    } catch {
+      // Some browsers restrict runtime setParameters
+    }
   }
 
   private getVideoSender(): RTCRtpSender | undefined {
@@ -404,7 +476,157 @@ export class VmnWebRtcEngine {
     return 'unknown';
   }
 
+  private startStatsMonitor() {
+    this.stopStatsMonitor();
+    if (typeof window === 'undefined' || !this.callbacks.onNetworkStats) return;
+    this.statsTimer = window.setInterval(() => {
+      void this.collectAndEmitStats();
+    }, 2000);
+    void this.collectAndEmitStats();
+  }
+
+  private stopStatsMonitor() {
+    if (this.statsTimer !== null && typeof window !== 'undefined') {
+      window.clearInterval(this.statsTimer);
+      this.statsTimer = null;
+    }
+  }
+
+  private async collectAndEmitStats(): Promise<void> {
+    if (!this.pc || !this.callbacks.onNetworkStats) return;
+    try {
+      const stats = await this.pc.getStats();
+      let rttMs: number | undefined;
+      let packetsLost = 0;
+      let packetsReceived = 0;
+      let jitterMs: number | undefined;
+      let iceType = this.lastIceType;
+
+      for (const report of stats.values()) {
+        if (report.type === 'candidate-pair' && report.state === 'succeeded') {
+          if (typeof report.currentRoundTripTime === 'number') {
+            rttMs = Math.round(report.currentRoundTripTime * 1000);
+          }
+          const local = stats.get(report.localCandidateId);
+          const remote = stats.get(report.remoteCandidateId);
+          if (local?.candidateType === 'relay' || remote?.candidateType === 'relay') {
+            iceType = 'turn';
+          } else if (local || remote) {
+            iceType = 'direct';
+          }
+        } else if (report.type === 'inbound-rtp' && !report.isRemote) {
+          packetsLost += Number(report.packetsLost || 0);
+          packetsReceived += Number(report.packetsReceived || 0);
+          if (typeof report.jitter === 'number') {
+            jitterMs = Math.round(report.jitter * 1000);
+          }
+        }
+      }
+
+      const total = packetsLost + packetsReceived;
+      const packetLossPct = total > 0 ? Number(((packetsLost / total) * 100).toFixed(1)) : 0;
+
+      let quality: NetworkQualityStats['quality'] = 'unknown';
+      if (rttMs !== undefined) {
+        if (rttMs <= 100 && packetLossPct < 1) quality = 'excellent';
+        else if (rttMs <= 220 && packetLossPct < 3) quality = 'good';
+        else if (rttMs <= 400 && packetLossPct < 8) quality = 'fair';
+        else quality = 'poor';
+      } else if (total > 0) {
+        quality = packetLossPct < 1 ? 'excellent' : packetLossPct < 5 ? 'good' : 'poor';
+      }
+
+      this.callbacks.onNetworkStats({
+        quality,
+        rttMs,
+        packetLossPct,
+        jitterMs,
+        iceType,
+      });
+    } catch {
+      // Non-fatal stats error
+    }
+  }
+
+  private setupFileDataChannel(dc: RTCDataChannel) {
+    this.fileChannel = dc;
+    dc.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data || '{}'));
+        if (msg.type === 'file-chunk' && msg.transferId) {
+          let entry = this.incomingFileBuffers.get(msg.transferId);
+          if (!entry) {
+            entry = {
+              fileName: String(msg.fileName || 'file'),
+              mimeType: String(msg.mimeType || 'application/octet-stream'),
+              sizeBytes: Number(msg.sizeBytes || 0),
+              totalChunks: Number(msg.totalChunks || 1),
+              chunks: new Array(Number(msg.totalChunks || 1)).fill(''),
+            };
+            this.incomingFileBuffers.set(msg.transferId, entry);
+          }
+          entry.chunks[Number(msg.index || 0)] = String(msg.data || '');
+          if (entry.chunks.every((c) => c.length > 0)) {
+            this.incomingFileBuffers.delete(msg.transferId);
+            this.callbacks.onFileReceived?.({
+              fileName: entry.fileName,
+              mimeType: entry.mimeType,
+              sizeBytes: entry.sizeBytes,
+              dataUrl: entry.chunks.join(''),
+            });
+          }
+        }
+      } catch {
+        // Ignore malformed data channel frame
+      }
+    };
+  }
+
+  async sendFileP2P(file: File): Promise<void> {
+    if (!this.fileChannel || this.fileChannel.readyState !== 'open') {
+      throw new Error('P2P file channel is not open yet');
+    }
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed to read file'));
+      reader.readAsDataURL(file);
+    });
+    const CHUNK_SIZE = 16000;
+    const totalChunks = Math.max(1, Math.ceil(dataUrl.length / CHUNK_SIZE));
+    const transferId = `p2p-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    for (let i = 0; i < totalChunks; i++) {
+      const chunk = dataUrl.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+      this.fileChannel.send(
+        JSON.stringify({
+          type: 'file-chunk',
+          transferId,
+          fileName: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          sizeBytes: file.size,
+          index: i,
+          totalChunks,
+          data: chunk,
+        })
+      );
+    }
+  }
+
   cleanup() {
+    this.stopStatsMonitor();
+    if (this.fileChannel) {
+      try {
+        this.fileChannel.close();
+      } catch {
+        // Ignore
+      }
+      this.fileChannel = null;
+    }
+    this.incomingFileBuffers.clear();
+    this.userMuted = false;
+    this.userVideoEnabled = true;
+    this.isHeld = false;
+    this.lastIceType = 'unknown';
     if (this.screenStream) {
       this.screenStream.getTracks().forEach((t) => t.stop());
       this.screenStream = null;

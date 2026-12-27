@@ -125,6 +125,24 @@ export function registerGroupRoomHandlers(io: Server, socket: Socket, vmnId: str
     }
   );
 
+  // Encrypted live transcript segment relay (ciphertext only)
+  socket.on(
+    'group:transcript',
+    (data: { roomId: string; segmentId: string; iv: string; ct: string; timestampMs: number; ts: number }) => {
+      const members = rooms.get(data?.roomId);
+      if (!members || !members.has(socket.id)) return;
+      io.to(`room:${data.roomId}`).emit('group:transcript', {
+        roomId: data.roomId,
+        segmentId: data.segmentId,
+        senderVmnId: vmnId,
+        iv: data.iv,
+        ct: data.ct,
+        timestampMs: data.timestampMs,
+        ts: data.ts,
+      });
+    }
+  );
+
   socket.on('disconnect', () => {
     for (const roomId of Array.from(joinedRooms)) {
       leaveRoom(roomId);

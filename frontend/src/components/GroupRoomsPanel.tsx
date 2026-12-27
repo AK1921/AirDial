@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Captions,
   Copy,
+  FileText,
   Link2,
   Lock,
   MessageSquare,
@@ -12,6 +14,7 @@ import {
   Send,
   Share2,
   ShieldCheck,
+  Sparkles,
   Users,
   Video,
   VideoOff,
@@ -24,7 +27,16 @@ import {
   generateGroupRoomKey,
   importGroupRoomKey,
 } from '../services/groupRoomService';
+import { saveMeetingArtifactLocal } from '../services/offlineDb';
 import { getSocket } from '../services/socket';
+import {
+  formatTimestampMs,
+  generateLocalExtractiveSummary,
+  isLiveSpeechRecognitionSupported,
+  LocalCallTranscriber,
+  TranscriptSegment,
+} from '../services/transcriptionService';
+import { CallRecordItem } from '../types/vmn';
 
 interface RemotePeerTile {
   socketId: string;
@@ -46,6 +58,7 @@ interface GroupRoomsPanelProps {
   initialRoomKey?: string;
   contacts?: Array<{ contactVmnId: string; displayName: string }>;
   onSendInAppInvite?: (targetVmnId: string, inviteText: string) => void;
+  onMeetingEnded?: (call: CallRecordItem) => void;
 }
 
 const RemoteTileMedia: React.FC<{ stream: MediaStream | null; label: string }> = ({
@@ -104,6 +117,7 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
   initialRoomKey,
   contacts = [],
   onSendInAppInvite,
+  onMeetingEnded,
 }) => {
   const [roomIdInput, setRoomIdInput] = useState(initialRoomId || '');
   const [roomKeyInput, setRoomKeyInput] = useState(initialRoomKey || '');
@@ -116,10 +130,16 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
   const [camOn, setCamOn] = useState(true);
   const [screenSharing, setScreenSharing] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<'chat' | 'notes'>('chat');
   const [unreadChat, setUnreadChat] = useState(0);
   const [shareOpen, setShareOpen] = useState(false);
   const [inAppTarget, setInAppTarget] = useState('');
   const [creatingRoom, setCreatingRoom] = useState(false);
+  const [captionsOn, setCaptionsOn] = useState(false);
+  const [transcriptSegments, setTranscriptSegments] = useState<TranscriptSegment[]>([]);
+  const [meetingNotes, setMeetingNotes] = useState('');
+  const [meetingSummary, setMeetingSummary] = useState('');
+  const [latestCaption, setLatestCaption] = useState<{ speaker: string; text: string } | null>(null);
 
   const roomKeyRef = useRef<CryptoKey | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -128,10 +148,29 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const iceServersRef = useRef<RTCIceServer[]>([{ urls: 'stun:stun.l.google.com:19302' }]);
+  const transcriberRef = useRef<LocalCallTranscriber | null>(null);
+  const meetingStartRef = useRef<number>(0);
+  const captionTimerRef = useRef<number | null>(null);
+  const transcriptRef = useRef<TranscriptSegment[]>([]);
+  const notesRef = useRef<string>('');
+  const summaryRef = useRef<string>('');
   const chatOpenRef = useRef(chatOpen);
+  const drawerTabRef = useRef(drawerTab);
   useEffect(() => {
     chatOpenRef.current = chatOpen;
   }, [chatOpen]);
+  useEffect(() => {
+    drawerTabRef.current = drawerTab;
+  }, [drawerTab]);
+  useEffect(() => {
+    transcriptRef.current = transcriptSegments;
+  }, [transcriptSegments]);
+  useEffect(() => {
+    notesRef.current = meetingNotes;
+  }, [meetingNotes]);
+  useEffect(() => {
+    summaryRef.current = meetingSummary;
+  }, [meetingSummary]);
 
   useEffect(() => {
     if (initialRoomId) setRoomIdInput(initialRoomId);
@@ -163,7 +202,21 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
     setScreenSharing(false);
   };
 
+  const showCaptionBanner = (speaker: string, text: string) => {
+    setLatestCaption({ speaker, text });
+    if (captionTimerRef.current) window.clearTimeout(captionTimerRef.current);
+    captionTimerRef.current = window.setTimeout(() => {
+      setLatestCaption(null);
+    }, 6000);
+  };
+
   const cleanupRoom = () => {
+    transcriberRef.current?.stop();
+    transcriberRef.current = null;
+    if (captionTimerRef.current) {
+      window.clearTimeout(captionTimerRef.current);
+      captionTimerRef.current = null;
+    }
     const socket = getSocket();
     if (activeRoomId && socket) {
       socket.emit('group:leave', { roomId: activeRoomId });
@@ -181,7 +234,126 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
     setMessages([]);
     setScreenSharing(false);
     setChatOpen(false);
+    setDrawerTab('chat');
     setUnreadChat(0);
+    setCaptionsOn(false);
+    setTranscriptSegments([]);
+    setMeetingNotes('');
+    setMeetingSummary('');
+    setLatestCaption(null);
+    meetingStartRef.current = 0;
+  };
+
+  const handleLeaveAndSave = async () => {
+    const endedRoomId = activeRoomId;
+    const startedMs = meetingStartRef.current || Date.now();
+    const endedMs = Date.now();
+    const durationSeconds = Math.max(0, Math.round((endedMs - startedMs) / 1000));
+    const finalSegments = [...transcriptRef.current];
+    const finalNotes = notesRef.current.trim();
+    const finalSummary =
+      summaryRef.current.trim() ||
+      (finalSegments.length > 0 ? generateLocalExtractiveSummary(finalSegments) : '');
+
+    if (endedRoomId && (finalSegments.length > 0 || finalNotes.length > 0 || durationSeconds >= 2)) {
+      const callId = `ROOM-${endedRoomId}-${startedMs}`;
+      const initiatedAt = new Date(startedMs).toISOString();
+      const endedAt = new Date(endedMs).toISOString();
+
+      try {
+        await saveMeetingArtifactLocal({
+          callId,
+          notes: finalNotes,
+          summary: finalSummary,
+          transcriptSegments: finalSegments,
+          updatedAt: endedAt,
+        });
+        await apiRequest('/api/calls/room-sync', {
+          method: 'POST',
+          body: JSON.stringify({
+            callId,
+            roomId: endedRoomId,
+            durationSeconds,
+            initiatedAt,
+            endedAt,
+          }),
+        }).catch(() => undefined);
+        await apiRequest(`/api/calls/${encodeURIComponent(callId)}/notes`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            notes: finalNotes,
+            summary: finalSummary,
+            transcriptSegments: finalSegments,
+          }),
+        }).catch(() => undefined);
+
+        onMeetingEnded?.({
+          callId,
+          callerVmnId: myVmnId,
+          calleeVmnId: endedRoomId,
+          type: 'video',
+          state: 'ended',
+          transport: 'internet-webrtc',
+          initiatedAt,
+          endedAt,
+          durationSeconds,
+          iceType: 'direct',
+        });
+        onToast('Meeting ended — notes & transcript saved');
+      } catch {
+        onToast('Left room (could not save meeting notes)');
+      }
+    }
+
+    cleanupRoom();
+  };
+
+  const handleToggleCaptions = () => {
+    if (captionsOn) {
+      transcriberRef.current?.stop();
+      transcriberRef.current = null;
+      setCaptionsOn(false);
+      onToast('Live transcription paused');
+      return;
+    }
+    if (!isLiveSpeechRecognitionSupported()) {
+      onToast('Live speech captions are not supported in this browser (try Chrome/Edge). You can still take manual notes.');
+      setChatOpen(true);
+      setDrawerTab('notes');
+      return;
+    }
+    if (!transcriberRef.current) {
+      transcriberRef.current = new LocalCallTranscriber();
+    }
+    const ok = transcriberRef.current.start(
+      myVmnId,
+      (seg) => {
+        setTranscriptSegments((prev) =>
+          prev.some((s) => s.id === seg.id) ? prev : [...prev, seg]
+        );
+        showCaptionBanner(seg.speakerLabel, seg.text);
+        if (activeRoomId && roomKeyRef.current) {
+          void encryptGroupText(roomKeyRef.current, seg.text)
+            .then((enc) => {
+              getSocket()?.emit('group:transcript', {
+                roomId: activeRoomId,
+                segmentId: seg.id,
+                iv: enc.iv,
+                ct: enc.ct,
+                timestampMs: seg.timestampMs,
+                ts: Date.now(),
+              });
+            })
+            .catch(() => undefined);
+        }
+      },
+      (errMsg) => onToast(errMsg)
+    );
+    if (ok) {
+      if (muted) transcriberRef.current.setPaused(true);
+      setCaptionsOn(true);
+      onToast('Free live transcription started (Web Speech API)');
+    }
   };
 
   useEffect(() => {
@@ -307,11 +479,40 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
             ? prev
             : [...prev, { messageId: p.messageId, senderVmnId: p.senderVmnId, text, ts: p.ts }]
         );
-        if (!chatOpenRef.current) {
+        if (!chatOpenRef.current || drawerTabRef.current !== 'chat') {
           setUnreadChat((c) => c + 1);
         }
       } catch {
         // Wrong key or tampered frame
+      }
+    };
+
+    const onGroupTranscript = async (p: {
+      roomId: string;
+      segmentId: string;
+      senderVmnId: string;
+      iv: string;
+      ct: string;
+      timestampMs: number;
+      ts: number;
+    }) => {
+      if (p.roomId !== activeRoomId || !roomKeyRef.current) return;
+      if (p.senderVmnId === myVmnId) return;
+      try {
+        const text = await decryptGroupText(roomKeyRef.current, p.iv, p.ct);
+        const seg: TranscriptSegment = {
+          id: p.segmentId,
+          speakerLabel: p.senderVmnId,
+          text,
+          timestampMs: p.timestampMs ?? Math.max(0, Date.now() - (meetingStartRef.current || Date.now())),
+          createdAt: new Date(p.ts || Date.now()).toISOString(),
+        };
+        setTranscriptSegments((prev) =>
+          prev.some((s) => s.id === seg.id) ? prev : [...prev, seg]
+        );
+        showCaptionBanner(seg.speakerLabel, seg.text);
+      } catch {
+        // Ignore tampered/wrong-key segment
       }
     };
 
@@ -321,6 +522,7 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
     socket.on('group:answer', onAnswer);
     socket.on('group:ice-candidate', onIce);
     socket.on('group:message', onGroupMsg);
+    socket.on('group:transcript', onGroupTranscript);
 
     return () => {
       socket.off('group:peer-joined', onPeerJoined);
@@ -329,8 +531,9 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
       socket.off('group:answer', onAnswer);
       socket.off('group:ice-candidate', onIce);
       socket.off('group:message', onGroupMsg);
+      socket.off('group:transcript', onGroupTranscript);
     };
-  }, [activeRoomId]);
+  }, [activeRoomId, myVmnId]);
 
   const joinOrCreate = async (roomId: string, keyB64: string) => {
     const socket = getSocket();
@@ -382,6 +585,7 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
             cleanupRoom();
             return;
           }
+          meetingStartRef.current = Date.now();
           setActiveRoomId(roomId);
           setPeers(
             (res.peers || []).map((p) => ({
@@ -808,6 +1012,29 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
           {peers.map((p) => (
             <RemoteTileMedia key={p.socketId} stream={p.stream} label={p.vmnId} />
           ))}
+
+          {latestCaption && (
+            <div
+              style={{
+                gridColumn: '1 / -1',
+                padding: '8px 14px',
+                borderRadius: 12,
+                background: 'rgba(15, 23, 42, 0.88)',
+                border: '1px solid rgba(56, 189, 248, 0.35)',
+                color: '#f8fafc',
+                fontSize: 13,
+                display: 'flex',
+                gap: 8,
+                alignItems: 'center',
+              }}
+            >
+              <Captions size={15} style={{ color: '#38bdf8', flexShrink: 0 }} />
+              <span>
+                <strong style={{ color: '#38bdf8' }}>{latestCaption.speaker}:</strong>{' '}
+                {latestCaption.text}
+              </span>
+            </div>
+          )}
         </div>
 
         {chatOpen && (
@@ -819,11 +1046,31 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
               padding: 12,
               display: 'flex',
               flexDirection: 'column',
-              height: 360,
+              height: 380,
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-              <strong style={{ fontSize: 14 }}>In-Call Discussion (E2EE)</strong>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 6 }}>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <button
+                  type="button"
+                  className={`vmn-btn ${drawerTab === 'chat' ? 'vmn-btn-primary' : ''}`}
+                  style={{ padding: '4px 10px', fontSize: 12 }}
+                  onClick={() => {
+                    setDrawerTab('chat');
+                    setUnreadChat(0);
+                  }}
+                >
+                  <MessageSquare size={13} /> Discuss
+                </button>
+                <button
+                  type="button"
+                  className={`vmn-btn ${drawerTab === 'notes' ? 'vmn-btn-primary' : ''}`}
+                  style={{ padding: '4px 10px', fontSize: 12 }}
+                  onClick={() => setDrawerTab('notes')}
+                >
+                  <FileText size={13} /> Notes ({transcriptSegments.length})
+                </button>
+              </div>
               <button
                 type="button"
                 className="vmn-btn"
@@ -833,39 +1080,113 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
                 <X size={15} />
               </button>
             </div>
-            <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 8 }}>
-              {messages.length === 0 ? (
-                <div style={{ fontSize: 12, color: '#64748b', textAlign: 'center', marginTop: 28 }}>
-                  Messages here are encrypted with the room key.
+
+            {drawerTab === 'chat' ? (
+              <>
+                <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 8 }}>
+                  {messages.length === 0 ? (
+                    <div style={{ fontSize: 12, color: '#64748b', textAlign: 'center', marginTop: 28 }}>
+                      Messages here are encrypted with the room key.
+                    </div>
+                  ) : (
+                    messages.map((m) => (
+                      <div
+                        key={m.messageId}
+                        style={{
+                          fontSize: 13,
+                          padding: '8px 10px',
+                          borderRadius: 10,
+                          background: 'rgba(255,255,255,0.06)',
+                        }}
+                      >
+                        <strong style={{ fontSize: 11, color: '#38bdf8' }}>{m.senderVmnId}: </strong>
+                        <span>{m.text}</span>
+                      </div>
+                    ))
+                  )}
                 </div>
-              ) : (
-                messages.map((m) => (
+                <form onSubmit={handleSendGroupMessage} style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    className="vmn-input"
+                    placeholder="Send message to everyone..."
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                  />
+                  <button type="submit" className="vmn-btn vmn-btn-primary">
+                    <Send size={15} />
+                  </button>
+                </form>
+              </>
+            ) : (
+              <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 8, overflow: 'hidden' }}>
+                <div
+                  style={{
+                    flex: 1,
+                    overflowY: 'auto',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                    padding: 6,
+                    borderRadius: 10,
+                    background: 'rgba(255,255,255,0.03)',
+                  }}
+                >
+                  {transcriptSegments.length === 0 ? (
+                    <div style={{ fontSize: 12, color: '#64748b', textAlign: 'center', marginTop: 18 }}>
+                      Turn on <strong>CC Transcribe</strong> below to capture free live speech into your meeting notes.
+                    </div>
+                  ) : (
+                    transcriptSegments.map((s) => (
+                      <div key={s.id} style={{ fontSize: 12, lineHeight: 1.4 }}>
+                        <span style={{ color: '#64748b', marginRight: 6 }}>[{formatTimestampMs(s.timestampMs)}]</span>
+                        <strong style={{ color: '#38bdf8' }}>{s.speakerLabel}:</strong>{' '}
+                        <span style={{ color: '#e2e8f0' }}>{s.text}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                {meetingSummary && (
                   <div
-                    key={m.messageId}
                     style={{
-                      fontSize: 13,
-                      padding: '8px 10px',
-                      borderRadius: 10,
-                      background: 'rgba(255,255,255,0.06)',
+                      fontSize: 11,
+                      whiteSpace: 'pre-wrap',
+                      padding: 8,
+                      borderRadius: 8,
+                      background: 'rgba(16, 185, 129, 0.12)',
+                      border: '1px solid rgba(16, 185, 129, 0.3)',
+                      color: '#d1fae5',
+                      maxHeight: 84,
+                      overflowY: 'auto',
                     }}
                   >
-                    <strong style={{ fontSize: 11, color: '#38bdf8' }}>{m.senderVmnId}: </strong>
-                    <span>{m.text}</span>
+                    {meetingSummary}
                   </div>
-                ))
-              )}
-            </div>
-            <form onSubmit={handleSendGroupMessage} style={{ display: 'flex', gap: 6 }}>
-              <input
-                className="vmn-input"
-                placeholder="Send message to everyone..."
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-              />
-              <button type="submit" className="vmn-btn vmn-btn-primary">
-                <Send size={15} />
-              </button>
-            </form>
+                )}
+
+                <textarea
+                  className="vmn-input"
+                  rows={3}
+                  style={{ resize: 'none', fontSize: 12 }}
+                  placeholder="Write meeting notes (auto-saved when you leave)..."
+                  value={meetingNotes}
+                  onChange={(e) => setMeetingNotes(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="vmn-btn"
+                  style={{ fontSize: 12, padding: '6px 10px' }}
+                  disabled={transcriptSegments.length === 0}
+                  onClick={() => {
+                    const s = generateLocalExtractiveSummary(transcriptSegments);
+                    setMeetingSummary(s);
+                    onToast('Free local summary generated');
+                  }}
+                >
+                  <Sparkles size={13} /> Summarize Transcript (Free)
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -889,6 +1210,7 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
             const next = !muted;
             setMuted(next);
             localStreamRef.current?.getAudioTracks().forEach((t) => (t.enabled = !next));
+            transcriberRef.current?.setPaused(next);
           }}
           title={muted ? 'Unmute Mic' : 'Mute Mic'}
         >
@@ -918,16 +1240,46 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
         </button>
         <button
           type="button"
-          className={`vmn-btn ${chatOpen ? 'vmn-btn-primary' : ''}`}
+          className={`vmn-btn ${captionsOn ? 'vmn-btn-primary' : ''}`}
+          style={{ borderRadius: 999, padding: '10px 16px' }}
+          onClick={handleToggleCaptions}
+          title={captionsOn ? 'Stop Live Transcription' : 'Start Free Live Transcription'}
+        >
+          <Captions size={17} /> {captionsOn ? 'CC On' : 'Transcribe'}
+        </button>
+        <button
+          type="button"
+          className={`vmn-btn ${chatOpen && drawerTab === 'notes' ? 'vmn-btn-primary' : ''}`}
+          style={{ borderRadius: 999, padding: '10px 16px' }}
+          onClick={() => {
+            if (chatOpen && drawerTab === 'notes') {
+              setChatOpen(false);
+            } else {
+              setChatOpen(true);
+              setDrawerTab('notes');
+            }
+          }}
+          title="Meeting Notes & Transcript"
+        >
+          <FileText size={17} /> Notes
+        </button>
+        <button
+          type="button"
+          className={`vmn-btn ${chatOpen && drawerTab === 'chat' ? 'vmn-btn-primary' : ''}`}
           style={{ borderRadius: 999, padding: '10px 16px', position: 'relative' }}
           onClick={() => {
-            setChatOpen((prev) => !prev);
-            setUnreadChat(0);
+            if (chatOpen && drawerTab === 'chat') {
+              setChatOpen(false);
+            } else {
+              setChatOpen(true);
+              setDrawerTab('chat');
+              setUnreadChat(0);
+            }
           }}
           title="Toggle In-Call Chat"
         >
           <MessageSquare size={17} /> Discuss
-          {!chatOpen && unreadChat > 0 && (
+          {(!chatOpen || drawerTab !== 'chat') && unreadChat > 0 && (
             <span
               style={{
                 marginLeft: 6,
@@ -947,7 +1299,7 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
           type="button"
           className="vmn-btn vmn-btn-danger"
           style={{ borderRadius: 999, padding: '10px 20px' }}
-          onClick={cleanupRoom}
+          onClick={() => void handleLeaveAndSave()}
         >
           <PhoneOff size={17} /> Leave
         </button>

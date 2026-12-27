@@ -152,10 +152,167 @@ class VmnCallPlugin : Plugin() {
     @PluginMethod
     fun endNativeCall(call: PluginCall) {
         stopRingtoneAndVibrate()
+        try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = false
+                @Suppress("DEPRECATION")
+                am.stopBluetoothSco()
+            }
+            am.mode = AudioManager.MODE_NORMAL
+        } catch (_: Exception) {
+        }
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(INCOMING_CALL_NOTIF_ID)
         context.stopService(Intent(context, VmnCallService::class.java))
         call.resolve()
+    }
+
+    @PluginMethod
+    fun getAudioRoutes(call: PluginCall) {
+        try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val routes = com.getcapacitor.JSArray()
+            routes.put("earpiece")
+            routes.put("speaker")
+            var activeRoute = if (am.isSpeakerphoneOn) "speaker" else "earpiece"
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val devices = am.availableCommunicationDevices
+                var hasBt = false
+                var hasWired = false
+                for (dev in devices) {
+                    if (dev.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        dev.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                        hasBt = true
+                    }
+                    if (dev.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        dev.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                        dev.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET) {
+                        hasWired = true
+                    }
+                }
+                if (hasBt) routes.put("bluetooth")
+                if (hasWired) routes.put("wired")
+
+                val current = am.communicationDevice
+                if (current != null) {
+                    activeRoute = when (current.type) {
+                        android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
+                        android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                        android.media.AudioDeviceInfo.TYPE_BLE_HEADSET -> "bluetooth"
+                        android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                        android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                        android.media.AudioDeviceInfo.TYPE_USB_HEADSET -> "wired"
+                        else -> "earpiece"
+                    }
+                }
+            }
+
+            val ret = JSObject()
+            ret.put("routes", routes)
+            ret.put("activeRoute", activeRoute)
+            call.resolve(ret)
+        } catch (e: Exception) {
+            call.reject("Unable to query audio routes: ${e.message}")
+        }
+    }
+
+    @PluginMethod
+    fun setAudioRoute(call: PluginCall) {
+        val route = call.getString("route") ?: "earpiece"
+        try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val targetTypes = when (route) {
+                    "speaker" -> listOf(android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+                    "bluetooth" -> listOf(
+                        android.media.AudioDeviceInfo.TYPE_BLE_HEADSET,
+                        android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                    )
+                    "wired" -> listOf(
+                        android.media.AudioDeviceInfo.TYPE_USB_HEADSET,
+                        android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                        android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                    )
+                    else -> listOf(android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+                }
+                val match = am.availableCommunicationDevices.firstOrNull { it.type in targetTypes }
+                if (match != null) {
+                    am.setCommunicationDevice(match)
+                } else if (route == "earpiece") {
+                    am.clearCommunicationDevice()
+                } else {
+                    call.reject("Requested audio route '$route' is not available")
+                    return
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                when (route) {
+                    "speaker" -> {
+                        am.stopBluetoothSco()
+                        am.isBluetoothScoOn = false
+                        am.isSpeakerphoneOn = true
+                    }
+                    "bluetooth" -> {
+                        am.isSpeakerphoneOn = false
+                        am.startBluetoothSco()
+                        am.isBluetoothScoOn = true
+                    }
+                    else -> {
+                        am.stopBluetoothSco()
+                        am.isBluetoothScoOn = false
+                        am.isSpeakerphoneOn = false
+                    }
+                }
+            }
+
+            val ret = JSObject()
+            ret.put("activeRoute", route)
+            call.resolve(ret)
+        } catch (e: Exception) {
+            call.reject("Failed to set audio route: ${e.message}")
+        }
+    }
+
+    @PluginMethod
+    fun isPipSupported(call: PluginCall) {
+        val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        val ret = JSObject()
+        ret.put("supported", supported)
+        call.resolve(ret)
+    }
+
+    @PluginMethod
+    fun enterPip(call: PluginCall) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            call.reject("Picture-in-Picture requires Android 8.0+")
+            return
+        }
+        val act = activity
+        if (act == null) {
+            call.reject("Activity unavailable")
+            return
+        }
+        act.runOnUiThread {
+            try {
+                val params = android.app.PictureInPictureParams.Builder()
+                    .setAspectRatio(android.util.Rational(16, 9))
+                    .build()
+                val entered = act.enterPictureInPictureMode(params)
+                val ret = JSObject()
+                ret.put("entered", entered)
+                call.resolve(ret)
+            } catch (e: Exception) {
+                call.reject("Unable to enter Picture-in-Picture: ${e.message}")
+            }
+        }
     }
 
     @PluginMethod

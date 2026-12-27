@@ -676,7 +676,7 @@ class VmnBluetoothPlugin : Plugin() {
             override fun onDescriptorWriteRequest(
                 device: BluetoothDevice,
                 requestId: Int,
-                descriptor: BluetoothDescriptor,
+                descriptor: BluetoothGattDescriptor,
                 preparedWrite: Boolean,
                 responseNeeded: Boolean,
                 offset: Int,

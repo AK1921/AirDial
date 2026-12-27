@@ -151,6 +151,9 @@ export interface MessageItem {
   clientCreatedAt: string;
   deliveredAt?: string;
   readAt?: string;
+  editedAt?: string;
+  deletedForEveryone?: boolean;
+  pinned?: boolean;
 }
 
 export interface LocalRecordingItem {

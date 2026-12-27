@@ -3,6 +3,12 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+// Use Capacitor's synced assets when present. A standalone Gradle build
+// can also package the existing Vite output without changing src/main.
+def webDist = rootProject.file('../frontend/dist')
+def useWebDist = !file('src/main/assets/public/index.html').exists() && new File(webDist, 'index.html').exists()
+def generatedWebAssets = layout.buildDirectory.dir('generated/airdialAssets')
+
 android {
     namespace "org.vmn.mesh"
     compileSdk 35
@@ -29,6 +35,17 @@ android {
     kotlinOptions {
         jvmTarget = '17'
     }
+    if (useWebDist) {
+        sourceSets.main.assets.srcDir(generatedWebAssets)
+    }
+}
+
+if (useWebDist) {
+    def stageWebAssets = tasks.register('stageWebAssets', Sync) {
+        from(webDist) { into 'public' }
+        into generatedWebAssets
+    }
+    tasks.named('preBuild').configure { dependsOn(stageWebAssets) }
 }
 
 dependencies {

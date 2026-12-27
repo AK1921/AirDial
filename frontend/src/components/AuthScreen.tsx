@@ -1,23 +1,7 @@
 import React, { useState } from 'react';
-import { motion } from 'motion/react';
-import {
-  Disc,
-  Eye,
-  EyeOff,
-  Lock,
-  MessageSquare,
-  Phone,
-  PhoneCall,
-  Radio,
-  ShieldCheck,
-  Video,
-} from 'lucide-react';
+import { Eye, EyeOff, PhoneCall, ShieldCheck, AudioLines, Video, MessageSquare } from 'lucide-react';
 import { apiRequest, getOrCreateDeviceId, setTokens } from '../services/api';
 import { VmnUser } from '../types/vmn';
-import { BlurText, ShinyText } from './motion/AnimatedText';
-import { AuroraBackground } from './motion/AuroraBackground';
-import { SpotlightCard } from './motion/SpotlightCard';
-
 interface AuthScreenProps {
   onAuthenticated: (user: VmnUser) => void;
 }
@@ -94,6 +78,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
           }),
         });
         setIssuedRecoveryCode(res.recoveryCode);
+        setRecoveryCode('');
+        setShowPassword(false);
         setInfo('Password reset! Save your new recovery code and sign in.');
         setMode('login');
       }
@@ -105,175 +91,75 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   };
 
   return (
-    <div className="vmn-auth-shell">
-      {/* Left Visual Calling Showcase */}
-      <AuroraBackground className="vmn-auth-hero">
-        <div className="vmn-auth-hero-inner">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 22 }}>
-            <div className="vmn-brand-badge" style={{ width: 44, height: 44, borderRadius: 12 }}>
-              <PhoneCall size={22} />
-            </div>
-            <div>
-              <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: '-0.3px' }}>
-                AirDial
-              </div>
-              <div style={{ fontSize: 13, opacity: 0.78 }}>
-                Personal Dialer · WebRTC Calling · Offline Mesh
-              </div>
-            </div>
-          </div>
-
-          <h1
-            style={{
-              fontSize: 32,
-              lineHeight: 1.18,
-              margin: '0 0 14px',
-              fontWeight: 800,
-              letterSpacing: '-0.5px',
-            }}
-          >
-            <BlurText text="Call & message anyone by" />{' '}
-            <ShinyText text="AirDial ID" />{' '}
-            <BlurText text="— zero phone number required." />
-          </h1>
-          <p style={{ margin: '0 0 24px', fontSize: 14, lineHeight: 1.6, opacity: 0.84 }}>
-            Built on a strict ₹0 open-source stack: peer-to-peer WebRTC audio &amp; video, offline
-            message queues, consent-based local recording, and native Android Bluetooth &amp; Wi-Fi
-            Direct mesh.
-          </p>
-
-          {/* Interactive-looking Call UI Preview Card */}
-          <div className="vmn-auth-preview-card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <div
-                  style={{
-                    width: 46,
-                    height: 46,
-                    borderRadius: '50%',
-                    background: 'linear-gradient(135deg, #3b82f6, #22c55e)',
-                    display: 'grid',
-                    placeItems: 'center',
-                    fontWeight: 800,
-                    color: '#fff',
-                  }}
-                >
-                  AR
-                </div>
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: 15 }}>Alex Rivera</div>
-                  <div style={{ fontSize: 12, opacity: 0.75, fontFamily: 'monospace' }}>
-                    AIR-4829-1034 · HD WebRTC
-                  </div>
-                </div>
-              </div>
-              <span
-                style={{
-                  fontSize: 11,
-                  fontWeight: 700,
-                  padding: '4px 10px',
-                  borderRadius: 999,
-                  background: 'rgba(34, 197, 94, 0.2)',
-                  color: '#4ade80',
-                }}
-              >
-                ● Connected 04:18
-              </span>
-            </div>
-
-            <div className="vmn-wave-row" aria-hidden="true">
-              {[32, 58, 42, 82, 52, 92, 48, 76, 38, 86, 62, 44, 72, 50, 30, 64, 40].map((h, idx) => (
-                <motion.span
-                  key={idx}
-                  className="vmn-wave-bar"
-                  animate={{ height: [`${h * 0.55}%`, `${h}%`, `${h * 0.55}%`] }}
-                  transition={{
-                    duration: 1.4 + (idx % 4) * 0.25,
-                    repeat: Infinity,
-                    ease: 'easeInOut',
-                    delay: idx * 0.06,
-                  }}
-                />
-              ))}
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <span className="vmn-preview-pill">
-                  <Phone size={13} /> Audio
-                </span>
-                <span className="vmn-preview-pill">
-                  <Video size={13} /> Video
-                </span>
-                <span className="vmn-preview-pill">
-                  <Disc size={13} /> Local Rec
-                </span>
-              </div>
-              <span style={{ fontSize: 11, opacity: 0.7 }}>ICE: Direct P2P</span>
-            </div>
-          </div>
-
-          <div className="vmn-auth-features">
-            <div className="vmn-auth-feat">
-              <Lock size={15} color="#60a5fa" />
-              <span>Argon2id &amp; Rotating Tokens</span>
-            </div>
-            <div className="vmn-auth-feat">
-              <MessageSquare size={15} color="#4ade80" />
-              <span>Unlimited 1:1 Offline-First Chats</span>
-            </div>
-            <div className="vmn-auth-feat">
-              <Radio size={15} color="#fbbf24" />
-              <span>Bluetooth &amp; Wi-Fi Direct Mesh</span>
-            </div>
-            <div className="vmn-auth-feat">
-              <Disc size={15} color="#f87171" />
-              <span>Auto-Record on Answer</span>
-            </div>
-          </div>
-        </div>
-      </AuroraBackground>
-
-      {/* Right Auth Form Panel */}
-      <div className="vmn-auth-panel">
-        <SpotlightCard className="vmn-card" style={{ width: '100%', maxWidth: 420, padding: 28 }}>
-          <h2 style={{ margin: '0 0 4px', fontSize: 22 }}>
+    <main className="vmn-auth-shell">
+      <section className="vmn-auth-hero">
+        <header className="vmn-wordmark"><i className="vmn-brand-badge"><PhoneCall /></i>AirDial</header>
+        <h1>Your calls.<br />Your <em>AirDial ID.</em></h1>
+        <p>Make voice and video calls, send messages and meet in rooms. All without sharing your phone number.</p>
+        <figure className="vmn-auth-preview-card">
+          <figcaption><AudioLines size={18} /> Voice call preview <time>04:18</time></figcaption>
+          <section className="vmn-caller">
+            <b aria-hidden="true">AR</b>
+            <strong>Alex Rivera<small>AIR-4829-1034</small></strong>
+          </section>
+          <svg viewBox="0 0 360 64" aria-hidden="true">
+            {Array.from({ length: 60 }, (_, i) => {
+              const amplitude = 3 + 25 * Math.abs(Math.sin(i * 0.23) * Math.cos(i * 1.8) * Math.sin(i * Math.PI / 59));
+              return <line key={i} x1={3 + i * 6} x2={3 + i * 6} y1={32 - amplitude} y2={32 + amplitude} />;
+            })}
+          </svg>
+        </figure>
+        <footer><PhoneCall size={16} /> Voice <Video size={17} /> Video <MessageSquare size={16} /> Chat</footer>
+      </section>
+      <section className="vmn-auth-panel">
+        <article className="vmn-card">
+          <header className="vmn-wordmark"><i className="vmn-brand-badge"><PhoneCall /></i>AirDial</header>
+          <h2>
             {createdUser
               ? 'Identity Created'
               : mode === 'login'
                 ? 'Welcome back'
-                : mode === 'register'
+               : mode === 'register'
                   ? 'Create your AirDial ID'
                   : 'Recover Account'}
           </h2>
-          <p style={{ margin: '0 0 18px', fontSize: 13, color: 'var(--text-muted)' }}>
+          <p>
             {createdUser
               ? 'Save your AirDial ID and recovery code before continuing.'
-              : 'Sign in with your AirDial ID, username, or optional email.'}
+              : mode === 'login'
+                ? 'Sign in to access your calls and messages.'
+                : mode === 'register'
+                  ? 'Choose a username and password to get your ID.'
+                  : 'Use your saved recovery code to set a new password.'}
           </p>
 
           {!createdUser && (
-            <div style={{ display: 'flex', gap: 6, marginBottom: 18 }}>
+            <nav className="vmn-auth-modes" aria-label="Account access">
               {(['login', 'register', 'recover'] as const).map((m) => (
                 <button
                   key={m}
                   type="button"
-                  className={`vmn-btn ${mode === m ? 'vmn-btn-primary' : ''}`}
-                  style={{ flex: 1, textTransform: 'capitalize' }}
+                  aria-pressed={mode === m}
+                  disabled={loading}
                   onClick={() => {
+                    if (mode !== m) {
+                      setPassword('');
+                      setShowPassword(false);
+                      setRecoveryCode('');
+                    }
                     setMode(m);
                     setError('');
                     setInfo('');
                   }}
                 >
-                  {m}
+                  {m === 'login' ? 'Sign in' : m === 'register' ? 'Register' : 'Recover'}
                 </button>
               ))}
-            </div>
+            </nav>
           )}
 
           {error && (
-            <div
+            <div role="alert"
               style={{
                 padding: 10,
                 borderRadius: 10,
@@ -324,14 +210,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
           )}
 
           {!createdUser && (
-            <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <form onSubmit={handleSubmit}>
               {mode !== 'register' && (
                 <div>
-                  <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  <label htmlFor="identifier">
                     AirDial ID, Username, or Email
                   </label>
-                  <input
-                    className="vmn-input"
+                  <input id="identifier" autoComplete="username" className="vmn-input"
                     placeholder="AIR-XXXX-XXXX or username"
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
@@ -343,9 +228,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
               {mode === 'register' && (
                 <>
                   <div>
-                    <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>Username</label>
-                    <input
-                      className="vmn-input"
+                    <label htmlFor="username">Username</label>
+                    <input id="username" className="vmn-input"
                       placeholder="e.g. alex_mesh"
                       value={username}
                       onChange={(e) => setUsername(e.target.value)}
@@ -353,9 +237,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                     />
                   </div>
                   <div>
-                    <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>Display Name</label>
-                    <input
-                      className="vmn-input"
+                    <label htmlFor="displayName">Display Name</label>
+                    <input id="displayName" className="vmn-input"
                       placeholder="e.g. Alex Rivera"
                       value={displayName}
                       onChange={(e) => setDisplayName(e.target.value)}
@@ -363,11 +246,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                     />
                   </div>
                   <div>
-                    <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                      Email (Optional — no phone number needed)
+                    <label htmlFor="email">
+                      Email (optional)
                     </label>
-                    <input
-                      className="vmn-input"
+                    <input id="email" className="vmn-input"
                       type="email"
                       placeholder="optional@example.com"
                       value={email}
@@ -379,10 +261,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
 
               {mode === 'recover' && (
                 <div>
-                  <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>Recovery Code</label>
-                  <input
-                    className="vmn-input"
-                    placeholder="24-character recovery code"
+                  <label htmlFor="recoveryCode">Recovery Code</label>
+                  <input id="recoveryCode" className="vmn-input"
+                    placeholder="Enter your recovery code"
                     value={recoveryCode}
                     onChange={(e) => setRecoveryCode(e.target.value)}
                     required
@@ -391,14 +272,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
               )}
 
               <div>
-                <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                <label htmlFor="password">
                   {mode === 'recover' ? 'New Password' : 'Password'}
                 </label>
                 <div style={{ position: 'relative' }}>
-                  <input
-                    className="vmn-input"
+                  <input id="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} className="vmn-input"
                     type={showPassword ? 'text' : 'password'}
-                    placeholder="Minimum 8 characters"
+                    placeholder={mode === 'login' ? 'Enter your password' : 'Minimum 8 characters'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
@@ -437,8 +317,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
               </button>
             </form>
           )}
-        </SpotlightCard>
-      </div>
-    </div>
+        </article>
+      </section>
+    </main>
   );
 };

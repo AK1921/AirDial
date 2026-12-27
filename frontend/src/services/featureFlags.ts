@@ -8,6 +8,7 @@ export interface FeatureFlags {
   nearbyCalls: boolean;
   e2eeAll: boolean;
   cookieAuth: boolean;
+  enableAiVoicemail: boolean;
 }
 
 export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
@@ -18,6 +19,7 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
   nearbyCalls: import.meta.env.VITE_FLAG_NEARBY_CALLS === 'true',
   e2eeAll: import.meta.env.VITE_FLAG_E2EE_ALL === 'true',
   cookieAuth: import.meta.env.VITE_FLAG_COOKIE_AUTH === 'true',
+  enableAiVoicemail: import.meta.env.VITE_FLAG_ENABLE_AI_VOICEMAIL === 'true',
 };
 
 export async function fetchFeatureFlags(): Promise<FeatureFlags> {
@@ -32,6 +34,7 @@ export async function fetchFeatureFlags(): Promise<FeatureFlags> {
       nearbyCalls: Boolean(server.nearbyCalls || DEFAULT_FEATURE_FLAGS.nearbyCalls),
       e2eeAll: Boolean(server.e2eeAll || DEFAULT_FEATURE_FLAGS.e2eeAll),
       cookieAuth: Boolean(server.cookieAuth || DEFAULT_FEATURE_FLAGS.cookieAuth),
+      enableAiVoicemail: Boolean(server.enableAiVoicemail || DEFAULT_FEATURE_FLAGS.enableAiVoicemail),
     };
   } catch {
     return { ...DEFAULT_FEATURE_FLAGS };

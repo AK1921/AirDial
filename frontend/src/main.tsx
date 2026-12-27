@@ -1,5 +1,8 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+import '@astryxdesign/core/reset.css';
+import '@astryxdesign/core/astryx.css';
+import './theme/vmn-midnight.css';
 import App from './App';
 import './styles/theme.css';
 

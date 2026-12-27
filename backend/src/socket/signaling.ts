@@ -69,6 +69,7 @@ export function initSignaling(httpServer: HttpServer): Server {
     },
     pingTimeout: 20000,
     pingInterval: 10000,
+    maxHttpBufferSize: 10 * 1024 * 1024,
   });
   ioInstance = io;
 
@@ -359,9 +360,67 @@ export function initSignaling(httpServer: HttpServer): Server {
       }
     });
 
+    socket.on('call:hold', async (data: { callId: string; isHeld: boolean }) => {
+      const call = await CallRecord.findOne({ callId: data?.callId });
+      if (!call || (call.callerVmnId !== vmnId && call.calleeVmnId !== vmnId)) return;
+      if (call.state !== 'connected' && call.state !== 'reconnecting') return;
+      const peer = call.callerVmnId === vmnId ? call.calleeVmnId : call.callerVmnId;
+      emitToUser(peer, 'call:hold-state', {
+        callId: call.callId,
+        isHeld: Boolean(data?.isHeld),
+        byVmnId: vmnId,
+      });
+    });
+
     socket.on('call:end', async (data: { callId: string; reason?: string }) => {
       await finalizeCall(data?.callId, vmnId, data?.reason);
     });
+
+    // Isolated Task A branch: route unanswered outgoing call to self-hosted OpenRing AI Voicemail
+    socket.on(
+      'call:voicemail:start',
+      async (
+        data: { callId: string },
+        ack?: (res: { ok: boolean; error?: string }) => void
+      ) => {
+        try {
+          const callId = String(data?.callId || '').trim();
+          if (!callId) {
+            ack?.({ ok: false, error: 'callId required' });
+            return;
+          }
+          const config = await getSystemConfig();
+          if (!config.featureFlags?.enableAiVoicemail && !env.enableAiVoicemail) {
+            ack?.({ ok: false, error: 'AI Voicemail is disabled' });
+            return;
+          }
+          const call = await CallRecord.findOne({ callId });
+          if (!call || call.callerVmnId !== vmnId) {
+            ack?.({ ok: false, error: 'Outgoing call not found' });
+            return;
+          }
+          if (call.state !== 'ringing' && call.state !== 'initiating') {
+            ack?.({ ok: false, error: `Call is already ${call.state}` });
+            return;
+          }
+          clearCallTimer(callId);
+          call.state = 'missed';
+          call.failureReason = 'Routed to AI Voicemail';
+          call.endedAt = new Date();
+          call.endedByVmnId = 'system';
+          await call.save();
+
+          emitToUser(call.calleeVmnId, 'call:ended', {
+            callId,
+            state: 'missed',
+            reason: 'Routed to AI Voicemail',
+          });
+          ack?.({ ok: true });
+        } catch {
+          ack?.({ ok: false, error: 'Failed to transition call to AI Voicemail' });
+        }
+      }
+    );
 
     // WebRTC SDP & ICE relay (signaling only, verified against CallRecord participants)
     const isCallParticipant = async (callId: string, peerVmnId: string) => {
@@ -412,6 +471,18 @@ export function initSignaling(httpServer: HttpServer): Server {
           fromVmnId: vmnId,
           isRecording: data.isRecording,
           mediaType: data.mediaType,
+        });
+      }
+    );
+
+    socket.on(
+      'transcription:consent-notify',
+      (data: { callId: string; toVmnId: string; active: boolean }) => {
+        if (!data?.toVmnId) return;
+        emitToUser(data.toVmnId, 'transcription:consent-notify', {
+          callId: data.callId,
+          fromVmnId: vmnId,
+          active: Boolean(data.active),
         });
       }
     );
@@ -564,6 +635,74 @@ export function initSignaling(httpServer: HttpServer): Server {
         const payload = { messageId: msg.messageId, reactions: msg.reactions };
         emitToUser(vmnId, 'message:reaction', payload);
         if (data.peerVmnId) emitToUser(data.peerVmnId, 'message:reaction', payload);
+      }
+    );
+
+    socket.on(
+      'message:edit',
+      async (data: { messageId: string; newText: string; peerVmnId: string }) => {
+        const cleanText = String(data?.newText || '').trim();
+        if (!data?.messageId || !cleanText || cleanText.length > 20000) return;
+        const msg = await Message.findOne({
+          messageId: data.messageId,
+          senderVmnId: vmnId,
+          deletedForEveryone: { $ne: true },
+        });
+        if (!msg) return;
+        msg.encryptedPayload = cleanText;
+        msg.editedAt = new Date();
+        msg.payloadSizeBytes = Buffer.byteLength(cleanText, 'utf8');
+        await msg.save();
+
+        const payload = {
+          messageId: msg.messageId,
+          encryptedPayload: msg.encryptedPayload,
+          editedAt: msg.editedAt.toISOString(),
+        };
+        emitToUser(vmnId, 'message:edited', payload);
+        if (data.peerVmnId) emitToUser(data.peerVmnId, 'message:edited', payload);
+      }
+    );
+
+    socket.on(
+      'message:delete',
+      async (data: { messageId: string; peerVmnId: string }) => {
+        if (!data?.messageId) return;
+        const msg = await Message.findOne({
+          messageId: data.messageId,
+          senderVmnId: vmnId,
+        });
+        if (!msg) return;
+        msg.deletedForEveryone = true;
+        msg.encryptedPayload = '[Message deleted]';
+        msg.attachment = undefined;
+        await msg.save();
+
+        const payload = {
+          messageId: msg.messageId,
+          deletedForEveryone: true,
+          encryptedPayload: msg.encryptedPayload,
+        };
+        emitToUser(vmnId, 'message:deleted', payload);
+        if (data.peerVmnId) emitToUser(data.peerVmnId, 'message:deleted', payload);
+      }
+    );
+
+    socket.on(
+      'message:pin',
+      async (data: { messageId: string; pinned: boolean; peerVmnId: string }) => {
+        if (!data?.messageId) return;
+        const msg = await Message.findOne({
+          messageId: data.messageId,
+          $or: [{ senderVmnId: vmnId }, { recipientVmnId: vmnId }],
+        });
+        if (!msg) return;
+        msg.pinned = Boolean(data.pinned);
+        await msg.save();
+
+        const payload = { messageId: msg.messageId, pinned: msg.pinned };
+        emitToUser(vmnId, 'message:pinned', payload);
+        if (data.peerVmnId) emitToUser(data.peerVmnId, 'message:pinned', payload);
       }
     );
 

@@ -8,6 +8,7 @@ export interface IFeatureFlags {
   nearbyCalls: boolean;
   e2eeAll: boolean;
   cookieAuth: boolean;
+  enableAiVoicemail: boolean;
 }
 
 export interface ISystemConfig extends Document {
@@ -61,6 +62,7 @@ const SystemConfigSchema = new Schema<ISystemConfig>(
       nearbyCalls: { type: Boolean, default: false },
       e2eeAll: { type: Boolean, default: false },
       cookieAuth: { type: Boolean, default: false },
+      enableAiVoicemail: { type: Boolean, default: false },
     },
     maintenanceMode: { type: Boolean, default: false },
     updatedByVmnId: { type: String },

@@ -72,18 +72,19 @@ interface CallActivityBarChartProps {
 export const CallActivityBarChart: React.FC<CallActivityBarChartProps> = ({ calls }) => {
   const days: Array<{ key: string; label: string; audio: number; video: number; missed: number }> = [];
   const now = new Date();
+  const dayKey = (date: Date) => [date.getFullYear(), date.getMonth(), date.getDate()].join('-');
 
   for (let i = 6; i >= 0; i--) {
     const d = new Date(now);
     d.setDate(now.getDate() - i);
-    const key = d.toISOString().slice(0, 10);
+    const key = dayKey(d);
     const label = d.toLocaleDateString(undefined, { weekday: 'short' });
     days.push({ key, label, audio: 0, video: 0, missed: 0 });
   }
 
   const dayMap = new Map(days.map((d) => [d.key, d]));
   for (const c of calls) {
-    const key = new Date(c.initiatedAt).toISOString().slice(0, 10);
+    const key = dayKey(new Date(c.initiatedAt));
     const bucket = dayMap.get(key);
     if (!bucket) continue;
     if (c.state === 'missed' || c.state === 'rejected' || c.state === 'failed') {
@@ -93,6 +94,10 @@ export const CallActivityBarChart: React.FC<CallActivityBarChartProps> = ({ call
     } else {
       bucket.audio += 1;
     }
+  }
+
+  if (days.every(day => !day.audio && !day.video && !day.missed)) {
+    return <p className="vmn-chart-empty">No calls in the last seven days.</p>;
   }
 
   const maxTotal = Math.max(

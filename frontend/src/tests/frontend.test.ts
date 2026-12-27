@@ -3,6 +3,10 @@ import { getOrCreateDeviceId, setTokens, getTokens, clearTokens } from '../servi
 import { LocalCallRecorder } from '../services/recorder';
 import { VoiceNoteRecorder } from '../services/voiceNoteRecorder';
 import {
+  formatTimestampMs,
+  generateLocalExtractiveSummary,
+} from '../services/transcriptionService';
+import {
   decryptGroupText,
   encryptGroupText,
   generateGroupRoomKey,
@@ -276,6 +280,32 @@ describe('VMN Bluetooth Security & Manager', () => {
     const enc = await encryptGroupText(imported, 'Hello Encrypted Room!');
     const dec = await decryptGroupText(imported, enc.iv, enc.ct);
     expect(dec).toBe('Hello Encrypted Room!');
+  });
+
+  it('formats timestamps, generates local extractive summary, and supports hold state on VmnWebRtcEngine', () => {
+    expect(formatTimestampMs(65000)).toBe('01:05');
+    const summary = generateLocalExtractiveSummary([
+      {
+        id: '1',
+        speakerLabel: 'Alice',
+        text: 'We will schedule the release tomorrow.',
+        timestampMs: 5000,
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+    expect(summary).toContain('Local Extractive Summary');
+    expect(summary).toContain('Potential Action Items');
+
+    const engine = new VmnWebRtcEngine({
+      onLocalStream: () => undefined,
+      onRemoteStream: () => undefined,
+      onMediaConnected: () => undefined,
+      onReconnecting: () => undefined,
+      onFailed: () => undefined,
+    });
+    expect(() => engine.setHeld(true)).not.toThrow();
+    expect(() => engine.setHeld(false)).not.toThrow();
+    engine.cleanup();
   });
 });
 

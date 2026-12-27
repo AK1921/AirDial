@@ -395,5 +395,65 @@ describe('VMN Backend Integration Suite', () => {
     assert.equal(res.status, 200);
     assert.ok(res.headers.get('x-request-id'));
   });
+
+  it('Phase 6: saves, retrieves, authorizes, and deletes meeting notes & transcript', async () => {
+    const u1 = await api('/api/auth/register', 'POST', {
+      username: 'notes_user_1',
+      displayName: 'Notes User 1',
+      password: 'Password123!',
+    });
+    const u2 = await api('/api/auth/register', 'POST', {
+      username: 'notes_user_2',
+      displayName: 'Notes User 2',
+      password: 'Password123!',
+    });
+    const callId = `CALL-NOTES-${Date.now()}`;
+
+    await api(
+      '/api/calls/nearby-sync',
+      'POST',
+      {
+        callId,
+        calleeVmnId: 'nearby:peer',
+        type: 'audio',
+        transport: 'wifi-direct',
+        durationSeconds: 30,
+        initiatedAt: new Date().toISOString(),
+      },
+      u1.json.accessToken
+    );
+
+    const saveRes = await api(
+      `/api/calls/${callId}/notes`,
+      'PUT',
+      {
+        notes: 'Discussed mesh routing',
+        summary: 'Local summary',
+        transcriptSegments: [
+          {
+            id: 'seg-1',
+            speakerLabel: 'User 1',
+            text: 'Hello mesh',
+            timestampMs: 1200,
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      },
+      u1.json.accessToken
+    );
+    assert.equal(saveRes.status, 200);
+    assert.equal(saveRes.json.artifact.notes, 'Discussed mesh routing');
+
+    const detailsRes = await api(`/api/calls/${callId}/details`, 'GET', undefined, u1.json.accessToken);
+    assert.equal(detailsRes.status, 200);
+    assert.equal(detailsRes.json.artifact.transcriptSegments.length, 1);
+
+    // Non-participant must be denied (404)
+    const unauthRes = await api(`/api/calls/${callId}/details`, 'GET', undefined, u2.json.accessToken);
+    assert.equal(unauthRes.status, 404);
+
+    const delRes = await api(`/api/calls/${callId}/transcript`, 'DELETE', undefined, u1.json.accessToken);
+    assert.equal(delRes.status, 200);
+  });
 });
 

@@ -11,12 +11,15 @@ import {
   MessageSquare,
   Mic,
   Paperclip,
+  Pencil,
   Phone,
+  Pin,
   Reply,
   Search,
   Send,
   Smile,
   Square,
+  Trash2,
   Video,
   X,
 } from 'lucide-react';
@@ -47,6 +50,9 @@ interface ChatPanelProps {
   onStartCall: (vmnId: string, type: 'audio' | 'video') => void;
   onTyping?: (isTyping: boolean) => void;
   onReact?: (messageId: string, emoji: string) => void;
+  onEditMessage?: (messageId: string, newText: string) => void;
+  onDeleteMessage?: (messageId: string) => void;
+  onPinMessage?: (messageId: string, pinned: boolean) => void;
   onSendMessage: (opts: {
     text: string;
     messageType?: MessageItem['messageType'];
@@ -69,10 +75,17 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   onStartCall,
   onTyping,
   onReact,
+  onEditMessage,
+  onDeleteMessage,
+  onPinMessage,
   onSendMessage,
   onNotify,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
+  const [inChatSearch, setInChatSearch] = useState('');
+  const [showInChatSearch, setShowInChatSearch] = useState(false);
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editingDraft, setEditingDraft] = useState('');
   const [draft, setDraft] = useState('');
   const [replyTo, setReplyTo] = useState<MessageReplyTo | null>(null);
   const [showStickers, setShowStickers] = useState(false);
@@ -136,7 +149,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     }
     return {
       title: vmnId,
-      subtitle: 'Offline-first · Attachments, Stickers & Reply',
+      subtitle: 'Direct message',
       initials: vmnId.slice(4, 6) || 'VM',
     };
   };
@@ -162,12 +175,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     await onSendMessage({ text, messageType: 'text', replyTo: reply });
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !activeChatPeer) return;
+  const sendFileAttachment = (file: File) => {
+    if (!activeChatPeer) return;
     if (file.size > 5 * 1024 * 1024) {
-      onNotify('Attachment limit is 5 MB per file.');
+      onNotify('Attachment limit is 5 MB per file in chat (use P2P in-call transfer for larger files).');
       return;
     }
 
@@ -186,8 +197,16 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         replyTo: replyTo || undefined,
       });
       setReplyTo(null);
+      onNotify(`Sent ${file.name}`);
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    sendFileAttachment(file);
   };
 
   const handleSendSticker = async (sticker: { emoji: string; label: string }) => {
@@ -288,7 +307,18 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       </div>
 
       {/* Right Active Chat Thread */}
-      <div className="vmn-card vmn-chat-thread">
+      <div
+        className="vmn-card vmn-chat-thread"
+        onDragOver={(e) => {
+          if (activeChatPeer) e.preventDefault();
+        }}
+        onDrop={(e) => {
+          if (!activeChatPeer) return;
+          e.preventDefault();
+          const dropped = e.dataTransfer.files?.[0];
+          if (dropped) sendFileAttachment(dropped);
+        }}
+      >
         <div className="vmn-chat-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             {activeChatPeer && (
@@ -320,7 +350,18 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           </div>
 
           {activeChatPeer && (
-            <div style={{ display: 'flex', gap: 6 }}>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <button
+                type="button"
+                className="vmn-btn"
+                onClick={() => {
+                  setShowInChatSearch((s) => !s);
+                  if (showInChatSearch) setInChatSearch('');
+                }}
+                title="Search in conversation"
+              >
+                <Search size={15} />
+              </button>
               <button
                 type="button"
                 className="vmn-btn"
@@ -341,8 +382,45 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           )}
         </div>
 
+        {showInChatSearch && activeChatPeer && (
+          <div style={{ padding: '8px 14px', borderBottom: '1px solid var(--border)', background: 'var(--surface-alt)' }}>
+            <input
+              className="vmn-input"
+              placeholder="Search messages in this chat..."
+              value={inChatSearch}
+              onChange={(e) => setInChatSearch(e.target.value)}
+            />
+          </div>
+        )}
+
+        {messages.some((m) => m.pinned && !m.deletedForEveryone) && (
+          <div
+            style={{
+              padding: '6px 14px',
+              borderBottom: '1px solid var(--border)',
+              background: 'rgba(99, 102, 241, 0.1)',
+              fontSize: 12,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+            }}
+          >
+            <Pin size={12} />
+            <span style={{ fontWeight: 600 }}>Pinned:</span>
+            <span style={{ opacity: 0.9, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {messages.filter((m) => m.pinned && !m.deletedForEveryone).slice(-1)[0]?.encryptedPayload}
+            </span>
+          </div>
+        )}
+
         <div className="vmn-chat-messages">
-          {messages.map((m) => {
+          {messages
+            .filter((m) =>
+              !inChatSearch.trim()
+                ? true
+                : m.encryptedPayload.toLowerCase().includes(inChatSearch.toLowerCase())
+            )
+            .map((m) => {
             const mine = m.senderVmnId === myVmnId;
             const isImg = m.attachment?.mimeType?.startsWith('image/');
             const isAudio = m.attachment?.mimeType?.startsWith('audio/');
@@ -491,7 +569,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   >
                     <Forward size={11} />
                   </button>
-                  {m.messageType === 'text' && (
+                  {m.messageType === 'text' && !m.deletedForEveryone && (
                     <button
                       type="button"
                       className="vmn-msg-action"
@@ -504,7 +582,74 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       <Copy size={11} />
                     </button>
                   )}
+                  {mine && m.messageType === 'text' && !m.deletedForEveryone && onEditMessage && (
+                    <button
+                      type="button"
+                      className="vmn-msg-action"
+                      title="Edit"
+                      onClick={() => {
+                        setEditingMsgId(m.messageId);
+                        setEditingDraft(m.encryptedPayload);
+                      }}
+                    >
+                      <Pencil size={11} />
+                    </button>
+                  )}
+                  {mine && !m.deletedForEveryone && onDeleteMessage && (
+                    <button
+                      type="button"
+                      className="vmn-msg-action"
+                      title="Delete for everyone"
+                      onClick={() => onDeleteMessage(m.messageId)}
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  )}
+                  {!m.deletedForEveryone && onPinMessage && (
+                    <button
+                      type="button"
+                      className="vmn-msg-action"
+                      title={m.pinned ? 'Unpin' : 'Pin message'}
+                      onClick={() => onPinMessage(m.messageId, !m.pinned)}
+                    >
+                      <Pin size={11} />
+                    </button>
+                  )}
                 </div>
+                {editingMsgId === m.messageId && onEditMessage && (
+                  <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                    <input
+                      className="vmn-input"
+                      value={editingDraft}
+                      onChange={(e) => setEditingDraft(e.target.value)}
+                      style={{ fontSize: 12, padding: '4px 8px' }}
+                    />
+                    <button
+                      type="button"
+                      className="vmn-btn vmn-btn-primary"
+                      style={{ padding: '4px 8px', fontSize: 11 }}
+                      onClick={() => {
+                        if (editingDraft.trim()) {
+                          onEditMessage(m.messageId, editingDraft.trim());
+                        }
+                        setEditingMsgId(null);
+                      }}
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      className="vmn-btn"
+                      style={{ padding: '4px 8px', fontSize: 11 }}
+                      onClick={() => setEditingMsgId(null)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+                {m.editedAt && !m.deletedForEveryone && (
+                  <div style={{ fontSize: 10, opacity: 0.65, marginTop: 2 }}>(edited)</div>
+                )}
               </div>
             );
           })}
@@ -608,7 +753,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             {recordingVoice ? <Square size={14} /> : <Mic size={16} />}
             {recordingVoice ? ` ${voiceSeconds}s` : ''}
           </button>
-          <button type="submit" className="vmn-btn vmn-btn-primary" disabled={!activeChatPeer}>
+          <button type="submit" aria-label="Send message" className="vmn-btn vmn-btn-primary" disabled={!activeChatPeer}>
             <Send size={15} />
           </button>
         </form>

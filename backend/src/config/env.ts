@@ -24,6 +24,9 @@ export interface EnvConfig {
   vapidPrivateKey: string;
   vapidSubject: string;
   fcmServiceAccountPath: string;
+  openRingUrl: string;
+  enableAiVoicemail: boolean;
+  aiVoicemailTimeoutSec: number;
   limits: {
     outgoingCallsDay: number;
     outgoingCallsMonth: number;
@@ -80,6 +83,9 @@ export const env: EnvConfig = {
   vapidPrivateKey: process.env.VAPID_PRIVATE_KEY || '',
   vapidSubject: process.env.VAPID_SUBJECT || 'mailto:admin@vmn.local',
   fcmServiceAccountPath: process.env.FCM_SERVICE_ACCOUNT_PATH || '',
+  openRingUrl: (process.env.OPENRING_URL || 'http://127.0.0.1:8000').replace(/\/+$/, ''),
+  enableAiVoicemail: process.env.ENABLE_AI_VOICEMAIL === 'true',
+  aiVoicemailTimeoutSec: Number(process.env.AI_VOICEMAIL_TIMEOUT_SEC || 15),
   limits: {
     outgoingCallsDay: Number(process.env.LIMIT_OUTGOING_CALLS_DAY || 10),
     outgoingCallsMonth: Number(process.env.LIMIT_OUTGOING_CALLS_MONTH || 150),

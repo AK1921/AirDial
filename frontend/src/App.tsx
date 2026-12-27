@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Theme } from '@astryxdesign/core/theme';
+import { vmnMidnightTheme } from './theme/vmn-midnight';
 import {
   Bell,
   Bluetooth,
@@ -13,6 +15,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Phone,
+  Copy,
   PhoneCall,
   Radio,
   Send,
@@ -32,11 +35,16 @@ import { CallActivityBarChart, RingProgress } from './components/Charts';
 import { ChatPanel } from './components/ChatPanel';
 import { DialerView } from './components/DialerView';
 import { GroupRoomsPanel } from './components/GroupRoomsPanel';
+import { MeetingDetailsModal } from './components/MeetingDetailsModal';
+import { VmnAvatar, VmnEmptyState, VmnStatusPill } from './components/ui/Primitives';
 import { UserSearchPanel } from './components/UserSearchPanel';
-import { ShinyText } from './components/motion/AnimatedText';
 import { AuroraBackground } from './components/motion/AuroraBackground';
-import { AnimatedTabPanel, Tilt3DCard } from './components/motion/MotionPrimitives';
+import { AnimatedTabPanel } from './components/motion/MotionPrimitives';
 import { SpotlightCard } from './components/motion/SpotlightCard';
+import {
+  connectToOpenRingVoicemail,
+  requestVoicemailFallback,
+} from './services/aiVoicemail';
 import { apiRequest, clearTokens, getOrCreateDeviceId, getTokens } from './services/api';
 import {
   bluetoothBridge,
@@ -58,12 +66,15 @@ import {
   getNotifications,
   getQueuedMessages,
   markAllNotificationsRead,
+  patchLocalMessage,
   saveLocalMessage,
+  saveMeetingArtifactLocal,
   saveNotification,
   saveRecordingMeta,
   updateLocalMessageStatus,
 } from './services/offlineDb';
 import { LocalCallRecorder } from './services/recorder';
+import { LocalCallTranscriber, TranscriptSegment } from './services/transcriptionService';
 import {
   clearCustomSound,
   getCustomSound,
@@ -112,6 +123,7 @@ export function App() {
   useEffect(() => {
     userRef.current = user;
   }, [user]);
+  const sessionVersion = useRef(0);
   const [booting, setBooting] = useState(true);
   const [theme, setTheme] = useState<'light' | 'dark'>(
     () => (localStorage.getItem('vmn_theme') as 'light' | 'dark') || 'dark'
@@ -164,6 +176,19 @@ export function App() {
 
   // Active call state
   const [activeCall, setActiveCall] = useState<ActiveCallUiState | null>(null);
+  const [selectedCallDetails, setSelectedCallDetails] = useState<CallRecordItem | null>(null);
+  const [transcriptSegments, setTranscriptSegments] = useState<TranscriptSegment[]>([]);
+  const transcriptSegmentsRef = useRef<TranscriptSegment[]>([]);
+  useEffect(() => {
+    transcriptSegmentsRef.current = transcriptSegments;
+  }, [transcriptSegments]);
+  const transcriberRef = useRef<LocalCallTranscriber | null>(null);
+  const [waitingCall, setWaitingCall] = useState<{
+    callId: string;
+    peerVmnId: string;
+    peerName: string;
+    type: 'audio' | 'video';
+  } | null>(null);
   const activeCallRef = useRef(activeCall);
   useEffect(() => {
     activeCallRef.current = activeCall;
@@ -188,6 +213,8 @@ export function App() {
   const recorderRef = useRef<LocalCallRecorder>(new LocalCallRecorder());
   const activeRecordingIdRef = useRef<string | null>(null);
   const autoRecordTriggeredForCallRef = useRef<string | null>(null);
+  const voicemailTimerRef = useRef<number | null>(null);
+  const voicemailCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -212,6 +239,7 @@ export function App() {
 
   const refreshAllData = useCallback(async () => {
     try {
+      const version = sessionVersion.current;
       const [meRes, contactsRes, callsRes, convRes, sessRes, recs, notifs, queued] =
         await Promise.all([
           apiRequest<{ user: VmnUser; usage: UsageSummary }>('/api/users/me'),
@@ -223,6 +251,7 @@ export function App() {
           getNotifications(),
           getQueuedMessages(),
         ]);
+      if (version !== sessionVersion.current) return;
       setUser(meRes.user);
       setUsage(meRes.usage);
       setContacts(contactsRes.contacts);
@@ -231,19 +260,27 @@ export function App() {
       setSessions(sessRes.sessions);
       setRecordings(recs);
       setNotifications(notifs);
-      setQueuedCount(queued.length);
+      setQueuedCount(queued.filter(msg => msg.senderVmnId === meRes.user.vmnId).length);
     } catch {
       // Handled by caller
     }
   }, []);
 
   const syncOfflineQueue = useCallback(async () => {
-    if (!navigator.onLine) return;
-    const queued = await getQueuedMessages();
+    const sender = userRef.current?.vmnId;
+    const version = sessionVersion.current;
+    if (!navigator.onLine || !sender) return;
+    const queued = await getQueuedMessages(sender);
+    if (version !== sessionVersion.current) return;
     setQueuedCount(queued.length);
     for (const msg of queued) {
       try {
+        if (version !== sessionVersion.current) return;
         await updateLocalMessageStatus(msg.messageId, 'sending');
+        if (version !== sessionVersion.current) {
+          await updateLocalMessageStatus(msg.messageId, 'queued');
+          return;
+        }
         await apiRequest('/api/messages/send', {
           method: 'POST',
           body: JSON.stringify({
@@ -252,6 +289,9 @@ export function App() {
             messageType: msg.messageType,
             encryptedPayload: msg.encryptedPayload,
             iv: msg.iv,
+            attachment: msg.attachment,
+            replyTo: msg.replyTo,
+            forwardedFrom: msg.forwardedFrom,
             transport: msg.transport,
             clientCreatedAt: msg.clientCreatedAt,
           }),
@@ -261,7 +301,8 @@ export function App() {
         await updateLocalMessageStatus(msg.messageId, 'queued');
       }
     }
-    const remaining = await getQueuedMessages();
+    const remaining = await getQueuedMessages(sender);
+    if (version !== sessionVersion.current) return;
     setQueuedCount(remaining.length);
   }, []);
 
@@ -376,6 +417,16 @@ export function App() {
         stopRingtone();
         engine.cleanup();
         setActiveCall(null);
+      },
+      onNetworkStats: (networkStats) => {
+        setActiveCall((prev) => (prev ? { ...prev, networkStats } : null));
+      },
+      onFileReceived: (file) => {
+        showToast(`Received P2P file: ${file.fileName}`);
+        const a = document.createElement('a');
+        a.href = file.dataUrl;
+        a.download = file.fileName;
+        a.click();
       },
     });
     webrtcRef.current = engine;
@@ -505,6 +556,17 @@ export function App() {
       await saveNotification(notif);
       setNotifications((prev) => [notif, ...prev]);
 
+      if (activeCallRef.current && activeCallRef.current.callId !== payload.callId) {
+        setWaitingCall({
+          callId: payload.callId,
+          peerVmnId: payload.caller.vmnId,
+          peerName: payload.caller.displayName,
+          type: payload.type,
+        });
+        showToast(`Call waiting: ${payload.caller.displayName}`);
+        return;
+      }
+
       setActiveCall({
         callId: payload.callId,
         peerVmnId: payload.caller.vmnId,
@@ -539,6 +601,10 @@ export function App() {
 
     socket.on('call:accepted', async (payload: { callId: string }) => {
       stopRingtone();
+      if (voicemailTimerRef.current) {
+        window.clearTimeout(voicemailTimerRef.current);
+        voicemailTimerRef.current = null;
+      }
       const cur = activeCallRef.current;
       if (cur && cur.callId === payload.callId) {
         setActiveCall((prev) =>
@@ -573,8 +639,25 @@ export function App() {
       );
     });
 
+    socket.on(
+      'call:hold-state',
+      (payload: { callId: string; isHeld: boolean; byVmnId: string }) => {
+        setActiveCall((prev) =>
+          prev && prev.callId === payload.callId
+            ? { ...prev, peerHeld: payload.isHeld }
+            : prev
+        );
+      }
+    );
+
     socket.on('call:ended', async (payload: { callId: string; state: string; reason?: string }) => {
       stopRingtone();
+      if (voicemailTimerRef.current) {
+        window.clearTimeout(voicemailTimerRef.current);
+        voicemailTimerRef.current = null;
+      }
+      voicemailCleanupRef.current?.();
+      voicemailCleanupRef.current = null;
       if (activeRecordingIdRef.current) {
         try {
           const result = await recorderRef.current.stop();
@@ -597,6 +680,24 @@ export function App() {
         activeRecordingIdRef.current = null;
       }
       engine.cleanup();
+      if (transcriberRef.current) {
+        transcriberRef.current.stop();
+        transcriberRef.current = null;
+      }
+      if (transcriptSegmentsRef.current.length > 0) {
+        const segs = transcriptSegmentsRef.current;
+        void saveMeetingArtifactLocal({
+          callId: payload.callId,
+          notes: '',
+          transcriptSegments: segs,
+          updatedAt: new Date().toISOString(),
+        });
+        void apiRequest(`/api/calls/${encodeURIComponent(payload.callId)}/notes`, {
+          method: 'PUT',
+          body: JSON.stringify({ transcriptSegments: segs }),
+        }).catch(() => undefined);
+      }
+      setTranscriptSegments([]);
       setLocalStream(null);
       setRemoteStream(null);
       setCallMinimized(false);
@@ -625,6 +726,20 @@ export function App() {
           payload.isRecording
             ? `${payload.fromVmnId} started local call recording`
             : `${payload.fromVmnId} stopped call recording`
+        );
+      }
+    );
+
+    socket.on(
+      'transcription:consent-notify',
+      (payload: { active: boolean; fromVmnId: string }) => {
+        setActiveCall((prev) =>
+          prev ? { ...prev, peerIsTranscribing: payload.active } : null
+        );
+        showToast(
+          payload.active
+            ? `${payload.fromVmnId} started live call transcription`
+            : `${payload.fromVmnId} stopped live call transcription`
         );
       }
     );
@@ -738,6 +853,61 @@ export function App() {
       }
     );
 
+    socket.on(
+      'message:edited',
+      async (payload: { messageId: string; encryptedPayload: string; editedAt: string }) => {
+        if (!payload?.messageId) return;
+        await patchLocalMessage(payload.messageId, {
+          encryptedPayload: payload.encryptedPayload,
+          editedAt: payload.editedAt,
+        });
+        setChatMessages((prev) =>
+          prev.map((m) =>
+            m.messageId === payload.messageId
+              ? { ...m, encryptedPayload: payload.encryptedPayload, editedAt: payload.editedAt }
+              : m
+          )
+        );
+      }
+    );
+
+    socket.on(
+      'message:deleted',
+      async (payload: { messageId: string; deletedForEveryone: boolean; encryptedPayload: string }) => {
+        if (!payload?.messageId) return;
+        await patchLocalMessage(payload.messageId, {
+          deletedForEveryone: true,
+          encryptedPayload: payload.encryptedPayload,
+          attachment: undefined,
+        });
+        setChatMessages((prev) =>
+          prev.map((m) =>
+            m.messageId === payload.messageId
+              ? {
+                  ...m,
+                  deletedForEveryone: true,
+                  encryptedPayload: payload.encryptedPayload,
+                  attachment: undefined,
+                }
+              : m
+          )
+        );
+      }
+    );
+
+    socket.on(
+      'message:pinned',
+      async (payload: { messageId: string; pinned: boolean }) => {
+        if (!payload?.messageId) return;
+        await patchLocalMessage(payload.messageId, { pinned: payload.pinned });
+        setChatMessages((prev) =>
+          prev.map((m) =>
+            m.messageId === payload.messageId ? { ...m, pinned: payload.pinned } : m
+          )
+        );
+      }
+    );
+
     return () => {
       stopRingtone();
       engine.cleanup();
@@ -833,6 +1003,47 @@ export function App() {
           peerIsRecording: false,
         });
         setCallMinimized(false);
+
+        if (featureFlags.enableAiVoicemail) {
+          if (voicemailTimerRef.current) {
+            window.clearTimeout(voicemailTimerRef.current);
+          }
+          const callIdForVm = ack.callId;
+          voicemailTimerRef.current = window.setTimeout(async () => {
+            voicemailTimerRef.current = null;
+            const cur = activeCallRef.current;
+            if (!cur || cur.callId !== callIdForVm || cur.state !== 'ringing') {
+              return;
+            }
+            try {
+              const session = await requestVoicemailFallback(callIdForVm);
+              socket.emit('call:voicemail:start', { callId: callIdForVm });
+              webrtcRef.current?.cleanup();
+              const vmConn = await connectToOpenRingVoicemail(
+                session,
+                (vmRemote) => setRemoteStream(vmRemote),
+                (vmLocal) => setLocalStream(vmLocal)
+              );
+              voicemailCleanupRef.current = vmConn.cleanup;
+              setActiveCall((prev) =>
+                prev && prev.callId === callIdForVm
+                  ? {
+                      ...prev,
+                      peerName: `${prev.peerName} · AI Voicemail`,
+                      type: 'audio',
+                      state: 'connected',
+                      connectedAt: Date.now(),
+                    }
+                  : prev
+              );
+              showToast('No answer — connected to AI Voicemail Receptionist');
+            } catch (err) {
+              showToast(
+                err instanceof Error ? err.message : 'AI Voicemail unavailable'
+              );
+            }
+          }, 15_000);
+        }
       }
     );
   };
@@ -862,6 +1073,14 @@ export function App() {
   const handleEndCall = async () => {
     if (!activeCall) return;
     stopRingtone();
+    if (voicemailTimerRef.current) {
+      window.clearTimeout(voicemailTimerRef.current);
+      voicemailTimerRef.current = null;
+    }
+    if (voicemailCleanupRef.current) {
+      voicemailCleanupRef.current();
+      voicemailCleanupRef.current = null;
+    }
     if (activeCall.isRecording) {
       await handleToggleRecording();
     }
@@ -871,6 +1090,56 @@ export function App() {
     setRemoteStream(null);
     setCallMinimized(false);
     setActiveCall(null);
+  };
+
+  const handleToggleHold = (held: boolean) => {
+    if (!activeCall) return;
+    webrtcRef.current?.setHeld(held);
+    getSocket()?.emit('call:hold', { callId: activeCall.callId, isHeld: held });
+    setActiveCall((prev) => (prev ? { ...prev, isHeld: held } : null));
+  };
+
+  const handleToggleTranscription = () => {
+    if (!activeCall) return;
+    const nextActive = !activeCall.isTranscribing;
+    getSocket()?.emit('transcription:consent-notify', {
+      callId: activeCall.callId,
+      toVmnId: activeCall.peerVmnId,
+      active: nextActive,
+    });
+
+    if (nextActive) {
+      const transcriber = new LocalCallTranscriber();
+      const started = transcriber.start(
+        user?.displayName || user?.vmnId || 'You',
+        (seg) => {
+          setTranscriptSegments((prev) => [...prev, seg]);
+        },
+        (errMsg) => showToast(errMsg)
+      );
+      if (started) {
+        transcriberRef.current = transcriber;
+      }
+      setActiveCall((prev) => (prev ? { ...prev, isTranscribing: true } : null));
+      showToast('Transcription started (peer notified)');
+    } else {
+      transcriberRef.current?.stop();
+      transcriberRef.current = null;
+      if (transcriptSegmentsRef.current.length > 0) {
+        const segs = transcriptSegmentsRef.current;
+        void saveMeetingArtifactLocal({
+          callId: activeCall.callId,
+          notes: '',
+          transcriptSegments: segs,
+          updatedAt: new Date().toISOString(),
+        });
+        void apiRequest(`/api/calls/${encodeURIComponent(activeCall.callId)}/notes`, {
+          method: 'PUT',
+          body: JSON.stringify({ transcriptSegments: segs }),
+        }).catch(() => undefined);
+      }
+      setActiveCall((prev) => (prev ? { ...prev, isTranscribing: false } : null));
+    }
   };
 
   const handleToggleRecording = async () => {
@@ -998,13 +1267,13 @@ export function App() {
             prev.map((m) => (m.messageId === msg.messageId ? { ...m, status: finalStatus } : m))
           );
         }
-        setQueuedCount((await getQueuedMessages()).length);
+        setQueuedCount((await getQueuedMessages(user.vmnId)).length);
         if (!res.delivered) {
           showToast('Bluetooth ACK not received; message queued for retry/sync');
         }
       } catch {
         await updateLocalMessageStatus(msg.messageId, 'queued');
-        setQueuedCount((await getQueuedMessages()).length);
+        setQueuedCount((await getQueuedMessages(user.vmnId)).length);
         showToast('Bluetooth send interrupted; queued locally for sync');
       }
       return;
@@ -1032,7 +1301,7 @@ export function App() {
               prev.map((m) => (m.messageId === msg.messageId ? { ...m, status: finalStatus } : m))
             );
           }
-          setQueuedCount((await getQueuedMessages()).length);
+          setQueuedCount((await getQueuedMessages(user.vmnId)).length);
         }
       );
     } else if (navigator.onLine) {
@@ -1058,15 +1327,15 @@ export function App() {
             prev.map((m) => (m.messageId === msg.messageId ? { ...m, status: 'sent' } : m))
           );
         }
-        setQueuedCount((await getQueuedMessages()).length);
+        setQueuedCount((await getQueuedMessages(user.vmnId)).length);
       } catch {
         await updateLocalMessageStatus(msg.messageId, 'queued');
-        setQueuedCount((await getQueuedMessages()).length);
+        setQueuedCount((await getQueuedMessages(user.vmnId)).length);
         showToast('Network unavailable: message queued locally for automatic sync');
       }
     } else {
       await updateLocalMessageStatus(msg.messageId, 'queued');
-      setQueuedCount((await getQueuedMessages()).length);
+      setQueuedCount((await getQueuedMessages(user.vmnId)).length);
       showToast('Offline: message queued locally for automatic sync');
     }
   };
@@ -1093,25 +1362,51 @@ export function App() {
     }
     clearTokens();
     disconnectSocket();
+    sessionVersion.current++;
+    setActiveTab('home');
+    setActiveChatPeer('');
+    setChatMessages([]);
+    setMessageDraft('');
+    setTypingPeers({});
+    setNewContactTarget('');
+    setSelectedCallDetails(null);
+    setActiveCall(null);
+    setWaitingCall(null);
+    setLocalStream(null);
+    setRemoteStream(null);
+    setContacts([]);
+    setCalls([]);
+    setConversations([]);
+    setUsage(null);
+    setQueuedCount(0);
+    setSessions([]);
+    setNotifications([]);
+    setRecordings([]);
+    setToast('');
+    setSocketConnected(false);
     setUser(null);
   };
 
   if (booting) {
     return (
-      <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center' }}>
-        Loading AirDial...
-      </div>
+      <Theme theme={vmnMidnightTheme} mode={theme}>
+        <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center' }}>
+          Loading AirDial...
+        </div>
+      </Theme>
     );
   }
 
   if (!user) {
     return (
-      <AuthScreen
-        onAuthenticated={(u) => {
-          setUser(u);
-          refreshAllData();
-        }}
-      />
+      <Theme theme={vmnMidnightTheme} mode={theme}>
+        <AuthScreen
+          onAuthenticated={(u) => {
+            setUser(u);
+            refreshAllData();
+          }}
+        />
+      </Theme>
     );
   }
 
@@ -1141,11 +1436,12 @@ export function App() {
   ];
 
   return (
+    <Theme theme={vmnMidnightTheme} mode={theme}>
     <div className="vmn-shell">
       <aside className={`vmn-sidebar ${sidebarCollapsed ? 'collapsed' : ''}`}>
         <div className="vmn-brand" style={{ justifyContent: sidebarCollapsed ? 'center' : 'space-between' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-            <div className="vmn-brand-badge">AD</div>
+            <div className="vmn-brand-badge"><PhoneCall size={20} /></div>
             {!sidebarCollapsed && (
               <div style={{ minWidth: 0 }}>
                 <div style={{ fontWeight: 800, fontSize: 16, letterSpacing: '-0.2px' }}>AirDial</div>
@@ -1173,6 +1469,7 @@ export function App() {
             key={item.id}
             type="button"
             title={item.label}
+            aria-current={activeTab === item.id ? 'page' : undefined}
             className={`vmn-nav-btn ${activeTab === item.id ? 'active' : ''}`}
             onClick={() => setActiveTab(item.id)}
           >
@@ -1215,14 +1512,23 @@ export function App() {
       <div className="vmn-main">
         <header className="vmn-topbar">
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <strong style={{ textTransform: 'capitalize', fontSize: 16 }}>{activeTab}</strong>
-            <span className="vmn-status-pill">
-              <span className={`vmn-dot ${socketConnected && networkOnline ? 'online' : 'warn'}`} />
-              {socketConnected && networkOnline ? 'Mesh Online' : networkOnline ? 'Reconnecting' : 'Offline'}
-            </span>
+            <strong style={{ textTransform: 'capitalize', fontSize: 16, letterSpacing: '-0.01em' }}>
+              {activeTab}
+            </strong>
+            <VmnStatusPill
+              tone={socketConnected && networkOnline ? 'success' : networkOnline ? 'warning' : 'danger'}
+              label={socketConnected && networkOnline ? 'Mesh Online' : networkOnline ? 'Reconnecting' : 'Offline'}
+            />
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span className="vmn-status-pill vmn-hide-mobile">₹0 Open Stack</span>
+            <button
+              type="button"
+              className="vmn-icon-btn"
+              title="Quick Dialer"
+              onClick={() => setActiveTab('dialer')}
+            >
+              <Phone size={16} />
+            </button>
             <button
               type="button"
               className="vmn-icon-btn"
@@ -1256,11 +1562,31 @@ export function App() {
             >
               {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('settings')}
+              title={`${user.displayName} (${user.vmnId})`}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 8,
+                background: 'var(--surface-alt)',
+                border: '1px solid var(--border)',
+                borderRadius: 999,
+                padding: '3px 10px 3px 4px',
+                cursor: 'pointer',
+              }}
+            >
+              <VmnAvatar name={user.displayName || user.username} size="sm" online={socketConnected && networkOnline} />
+              <span className="vmn-hide-mobile" style={{ fontSize: 12, fontWeight: 600 }}>
+                {user.displayName}
+              </span>
+            </button>
           </div>
         </header>
 
         {toast && (
-          <div
+          <div role="status" className="vmn-toast"
             style={{
               margin: '10px 20px 0',
               padding: '10px 14px',
@@ -1283,10 +1609,10 @@ export function App() {
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
                     <div>
                       <h2 style={{ margin: '0 0 6px', fontSize: 22, fontWeight: 800 }}>
-                        <ShinyText text="AirDial" />
+                        Welcome, {user.displayName || user.username}
                       </h2>
                       <p style={{ margin: 0, fontSize: 13, opacity: 0.85 }}>
-                        Stay Connected. Anywhere. Anytime. · Push status: {pushStatus}
+                        Push notifications &middot; {pushStatus}
                       </p>
                     </div>
                     <div style={{ display: 'flex', gap: 8 }}>
@@ -1319,7 +1645,7 @@ export function App() {
                         <div style={{ fontSize: 20, fontWeight: 800 }}>
                           {contacts.filter((c) => c.status === 'accepted').length}
                         </div>
-                        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Active Contacts</div>
+                        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Contacts</div>
                       </div>
                     </div>
                   </SpotlightCard>
@@ -1330,7 +1656,7 @@ export function App() {
                       </div>
                       <div>
                         <div style={{ fontSize: 20, fontWeight: 800 }}>{conversations.length}</div>
-                        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Active Chats</div>
+                        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Conversations</div>
                       </div>
                     </div>
                   </SpotlightCard>
@@ -1352,7 +1678,7 @@ export function App() {
                       </div>
                       <div>
                         <div style={{ fontSize: 16, fontWeight: 800 }}>
-                          {socketConnected ? 'Online' : 'Offline'}
+                          {socketConnected && networkOnline ? 'Online' : 'Offline'}
                         </div>
                         <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                           Queue: {queuedCount} msgs
@@ -1364,12 +1690,23 @@ export function App() {
 
                 <div className="vmn-grid-3">
                   <div className="vmn-card">
-                    <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>My AirDial Identity</div>
-                    <div style={{ fontSize: 20, fontWeight: 800, marginTop: 4, fontFamily: 'monospace' }}>
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Your AirDial ID</div>
+                    <div className="vmn-identity" style={{ fontSize: 20, fontWeight: 800, marginTop: 4, fontFamily: 'monospace' }}>
                       {user.vmnId}
+                      <button type="button" className="vmn-icon-btn" aria-label="Copy AirDial ID"
+                        title="Copy AirDial ID" onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(user.vmnId);
+                            showToast('AirDial ID copied');
+                          } catch {
+                            showToast('Copy unavailable. Select your AirDial ID to copy it manually.');
+                          }
+                        }}>
+                        <Copy size={16} />
+                      </button>
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
-                      @{user.username} · Status: {user.availabilityStatus}
+                      @{user.username} · Status: {socketConnected && networkOnline && user.availabilityStatus === 'offline' ? 'online' : user.availabilityStatus}
                     </div>
                   </div>
 
@@ -1407,17 +1744,18 @@ export function App() {
                   </div>
                 </div>
 
-                <Tilt3DCard className="vmn-card">
+                <section className="vmn-card">
                   <h3 style={{ marginTop: 0, fontSize: 15 }}>Call Activity (Last 7 Days)</h3>
                   <CallActivityBarChart calls={calls} />
-                </Tilt3DCard>
+                </section>
 
                 <div className="vmn-grid-2">
                   <div className="vmn-card">
                     <h3 style={{ marginTop: 0, fontSize: 15 }}>Accepted Contacts</h3>
                     {contacts.filter((c) => c.status === 'accepted').length === 0 ? (
                       <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-                        No contacts yet. Go to Contacts or Dialer to connect with an AirDial ID.
+                        Add someone by AirDial ID to call or message them.
+                        <button type="button" className="vmn-btn vmn-empty-action" onClick={() => setActiveTab('contacts')}>Open contacts</button>
                       </p>
                     ) : (
                       contacts
@@ -1473,7 +1811,8 @@ export function App() {
                   <div className="vmn-card">
                     <h3 style={{ marginTop: 0, fontSize: 15 }}>Recent Calls</h3>
                     {calls.length === 0 ? (
-                      <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>No calls recorded yet.</p>
+                      <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>Your call history will appear here.
+                        <button type="button" className="vmn-btn vmn-empty-action" onClick={() => setActiveTab('dialer')}>Open dialer</button></p>
                     ) : (
                       calls.slice(0, 6).map((c) => (
                         <div
@@ -1643,7 +1982,13 @@ export function App() {
               <div className="vmn-card">
                 <h2 style={{ marginTop: 0, fontSize: 17 }}>Call History</h2>
                 {calls.length === 0 ? (
-                  <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>No call history.</p>
+                  <VmnEmptyState
+                    title="No call history yet"
+                    description="Start an audio or video call from Contacts or Dialer to see call history, transcripts, and notes here."
+                    icon={<Clock size={24} />}
+                    actionLabel="Open Dialer"
+                    onAction={() => setActiveTab('dialer')}
+                  />
                 ) : (
                   calls.map((c) => {
                     const peer = c.callerVmnId === user.vmnId ? c.calleeVmnId : c.callerVmnId;
@@ -1666,13 +2011,22 @@ export function App() {
                             State: {c.state} · Duration: {c.durationSeconds}s · Transport: {c.transport}
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          className="vmn-btn"
-                          onClick={() => handleStartCall(peer, c.type)}
-                        >
-                          Call Back
-                        </button>
+                        <div style={{ display: 'flex', gap: 8 }}>
+                          <button
+                            type="button"
+                            className="vmn-btn"
+                            onClick={() => setSelectedCallDetails(c)}
+                          >
+                            Details
+                          </button>
+                          <button
+                            type="button"
+                            className="vmn-btn"
+                            onClick={() => handleStartCall(peer, c.type)}
+                          >
+                            Call Back
+                          </button>
+                        </div>
                       </div>
                     );
                   })
@@ -1704,6 +2058,32 @@ export function App() {
                     });
                   }
                 }}
+                onEditMessage={(messageId, newText) => {
+                  if (activeChatPeer) {
+                    getSocket()?.emit('message:edit', {
+                      messageId,
+                      newText,
+                      peerVmnId: activeChatPeer,
+                    });
+                  }
+                }}
+                onDeleteMessage={(messageId) => {
+                  if (activeChatPeer) {
+                    getSocket()?.emit('message:delete', {
+                      messageId,
+                      peerVmnId: activeChatPeer,
+                    });
+                  }
+                }}
+                onPinMessage={(messageId, pinned) => {
+                  if (activeChatPeer) {
+                    getSocket()?.emit('message:pin', {
+                      messageId,
+                      pinned,
+                      peerVmnId: activeChatPeer,
+                    });
+                  }
+                }}
                 onSendMessage={handleSendMessage}
                 onNotify={showToast}
               />
@@ -1724,6 +2104,10 @@ export function App() {
                 onSendInAppInvite={(targetVmnId, inviteText) => {
                   void handleSendMessage({ text: inviteText, targetPeerVmnId: targetVmnId });
                   showToast(`Meet invite sent to ${targetVmnId}`);
+                }}
+                onMeetingEnded={(call) => {
+                  setCalls((prev) => [call, ...prev.filter((c) => c.callId !== call.callId)]);
+                  setSelectedCallDetails(call);
                 }}
               />
             )}
@@ -2182,9 +2566,98 @@ export function App() {
             }
           }}
           onToggleRecording={handleToggleRecording}
+          onToggleHold={handleToggleHold}
+          onVideoQualityChange={(preset) => {
+            void webrtcRef.current?.setVideoQuality(preset);
+          }}
+          transcriptSegments={transcriptSegments}
+          onToggleTranscription={handleToggleTranscription}
+          onSendFileP2P={async (file) => {
+            if (!webrtcRef.current) return;
+            try {
+              await webrtcRef.current.sendFileP2P(file);
+              showToast(`Sent P2P file: ${file.name}`);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'P2P file transfer failed');
+            }
+          }}
         />
       )}
+
+      {selectedCallDetails && user && (
+        <MeetingDetailsModal
+          call={selectedCallDetails}
+          myVmnId={user.vmnId}
+          onClose={() => setSelectedCallDetails(null)}
+          onToast={showToast}
+        />
+      )}
+
+      {waitingCall && (
+        <div
+          style={{
+            position: 'fixed',
+            top: 16,
+            right: 16,
+            zIndex: 85,
+            background: '#0f172a',
+            color: '#f8fafc',
+            border: '1px solid rgba(99, 102, 241, 0.5)',
+            borderRadius: 14,
+            padding: '12px 14px',
+            boxShadow: '0 14px 36px rgba(0,0,0,0.45)',
+            maxWidth: 320,
+          }}
+        >
+          <div style={{ fontSize: 11, textTransform: 'uppercase', color: '#94a3b8', fontWeight: 700 }}>
+            Call Waiting · {waitingCall.type}
+          </div>
+          <div style={{ fontSize: 15, fontWeight: 700, marginTop: 2 }}>{waitingCall.peerName}</div>
+          <div style={{ fontSize: 12, color: '#cbd5e1', marginBottom: 10 }}>{waitingCall.peerVmnId}</div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className="vmn-btn vmn-btn-danger"
+              style={{ flex: 1, padding: '6px 10px', fontSize: 12 }}
+              onClick={() => {
+                getSocket()?.emit('call:reject', { callId: waitingCall.callId, reason: 'Busy' });
+                setWaitingCall(null);
+              }}
+            >
+              Decline
+            </button>
+            <button
+              type="button"
+              className="vmn-btn vmn-btn-primary"
+              style={{ flex: 1, padding: '6px 10px', fontSize: 12 }}
+              onClick={async () => {
+                const next = waitingCall;
+                setWaitingCall(null);
+                await handleEndCall();
+                const incoming: ActiveCallUiState = {
+                  callId: next.callId,
+                  peerVmnId: next.peerVmnId,
+                  peerName: next.peerName,
+                  type: next.type,
+                  direction: 'incoming',
+                  state: 'connecting',
+                  isRecording: false,
+                  peerIsRecording: false,
+                };
+                setActiveCall(incoming);
+                getSocket()?.emit('call:accept', { callId: next.callId });
+                webrtcRef.current
+                  ?.start(next.callId, next.peerVmnId, next.type, false)
+                  .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to start media'));
+              }}
+            >
+              End & Accept
+            </button>
+          </div>
+        </div>
+      )}
     </div>
+    </Theme>
   );
 }
 

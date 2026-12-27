@@ -35,6 +35,9 @@ export interface IMessage extends Document {
   clientCreatedAt: Date;
   deliveredAt?: Date;
   readAt?: Date;
+  editedAt?: Date;
+  deletedForEveryone?: boolean;
+  pinned?: boolean;
   expiresAt: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -87,6 +90,9 @@ const MessageSchema = new Schema<IMessage>(
     clientCreatedAt: { type: Date, required: true },
     deliveredAt: { type: Date },
     readAt: { type: Date },
+    editedAt: { type: Date },
+    deletedForEveryone: { type: Boolean, default: false },
+    pinned: { type: Boolean, default: false },
     expiresAt: { type: Date, required: true },
   },
   { timestamps: true }

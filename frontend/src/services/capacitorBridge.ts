@@ -10,6 +10,10 @@ interface VmnCallPluginInterface {
   }): Promise<void>;
   endNativeCall(opts: { callId: string }): Promise<void>;
   getFcmToken(): Promise<{ token: string }>;
+  getAudioRoutes(): Promise<{ routes: Array<'earpiece' | 'speaker' | 'bluetooth' | 'wired'>; activeRoute: string }>;
+  setAudioRoute(opts: { route: 'earpiece' | 'speaker' | 'bluetooth' | 'wired' }): Promise<{ activeRoute: string }>;
+  isPipSupported(): Promise<{ supported: boolean }>;
+  enterPip(): Promise<{ entered: boolean }>;
 }
 
 interface VmnBluetoothPluginInterface {
@@ -92,6 +96,40 @@ export const nativeCallBridge = {
       return res.token || '';
     } catch {
       return '';
+    }
+  },
+  async getAudioRoutes(): Promise<{
+    routes: Array<'earpiece' | 'speaker' | 'bluetooth' | 'wired'>;
+    activeRoute: string;
+  }> {
+    if (!isAndroidNative()) return { routes: [], activeRoute: 'default' };
+    try {
+      return await VmnCallPlugin.getAudioRoutes();
+    } catch {
+      return { routes: ['earpiece', 'speaker'], activeRoute: 'earpiece' };
+    }
+  },
+  async setAudioRoute(route: 'earpiece' | 'speaker' | 'bluetooth' | 'wired'): Promise<string> {
+    if (!isAndroidNative()) return 'default';
+    const res = await VmnCallPlugin.setAudioRoute({ route });
+    return res.activeRoute || route;
+  },
+  async isPipSupported(): Promise<boolean> {
+    if (!isAndroidNative()) return false;
+    try {
+      const res = await VmnCallPlugin.isPipSupported();
+      return Boolean(res.supported);
+    } catch {
+      return false;
+    }
+  },
+  async enterPip(): Promise<boolean> {
+    if (!isAndroidNative()) return false;
+    try {
+      const res = await VmnCallPlugin.enterPip();
+      return Boolean(res.entered);
+    } catch {
+      return false;
     }
   },
 };

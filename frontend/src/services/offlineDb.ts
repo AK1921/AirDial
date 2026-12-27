@@ -2,7 +2,7 @@ import { openDB, IDBPDatabase } from 'idb';
 import { InAppNotification, LocalRecordingItem, MessageItem } from '../types/vmn';
 
 const DB_NAME = 'vmn_offline_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let dbPromise: Promise<IDBPDatabase> | null = null;
 
@@ -21,6 +21,9 @@ function getDb() {
         }
         if (!db.objectStoreNames.contains('notifications')) {
           db.createObjectStore('notifications', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('meeting_artifacts')) {
+          db.createObjectStore('meeting_artifacts', { keyPath: 'callId' });
         }
       },
     });
@@ -61,11 +64,13 @@ export async function getConversationMessages(conversationId: string): Promise<M
   return list.sort((a, b) => a.clientCreatedAt.localeCompare(b.clientCreatedAt));
 }
 
-export async function getQueuedMessages(): Promise<MessageItem[]> {
+export async function getQueuedMessages(senderVmnId?: string): Promise<MessageItem[]> {
   const db = await getDb();
   const pending = (await db.getAllFromIndex('messages', 'by_status', 'pending')) as MessageItem[];
   const queued = (await db.getAllFromIndex('messages', 'by_status', 'queued')) as MessageItem[];
-  return [...pending, ...queued].sort((a, b) => a.clientCreatedAt.localeCompare(b.clientCreatedAt));
+  return [...pending, ...queued]
+    .filter(msg => !senderVmnId || msg.senderVmnId === senderVmnId)
+    .sort((a, b) => a.clientCreatedAt.localeCompare(b.clientCreatedAt));
 }
 
 export async function updateLocalMessageStatus(
@@ -77,6 +82,17 @@ export async function updateLocalMessageStatus(
   if (existing) {
     existing.status = status;
     await db.put('messages', existing);
+  }
+}
+
+export async function patchLocalMessage(
+  messageId: string,
+  patch: Partial<MessageItem>
+): Promise<void> {
+  const db = await getDb();
+  const existing = (await db.get('messages', messageId)) as MessageItem | undefined;
+  if (existing) {
+    await db.put('messages', { ...existing, ...patch });
   }
 }
 
@@ -118,5 +134,29 @@ export async function markAllNotificationsRead(): Promise<void> {
       await db.put('notifications', n);
     }
   }
+}
+
+export interface LocalMeetingArtifact {
+  callId: string;
+  notes: string;
+  summary?: string;
+  transcriptSegments: Array<{
+    id: string;
+    speakerLabel: string;
+    text: string;
+    timestampMs: number;
+    createdAt: string;
+  }>;
+  updatedAt: string;
+}
+
+export async function saveMeetingArtifactLocal(artifact: LocalMeetingArtifact): Promise<void> {
+  const db = await getDb();
+  await db.put('meeting_artifacts', artifact);
+}
+
+export async function getMeetingArtifactLocal(callId: string): Promise<LocalMeetingArtifact | undefined> {
+  const db = await getDb();
+  return (await db.get('meeting_artifacts', callId)) as LocalMeetingArtifact | undefined;
 }
 
