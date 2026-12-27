@@ -242,6 +242,7 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
     localStreamRef.current = null;
     roomKeyRef.current = null;
     setActiveRoomId(null);
+    setJoiningRoom(false);
     setPeers([]);
     setMessages([]);
     setScreenSharing(false);
@@ -595,10 +596,22 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
         localVideoRef.current.srcObject = stream;
       }
 
+      let ackHandled = false;
+      const ackTimer = window.setTimeout(() => {
+        if (!ackHandled) {
+          ackHandled = true;
+          setJoiningRoom(false);
+          onToast('Room join timed out — please check your connection and try again');
+        }
+      }, 8000);
+
       socket.emit(
         'group:join',
         { roomId },
         (res: { ok: boolean; peers?: Array<{ socketId: string; vmnId: string }>; error?: string }) => {
+          if (ackHandled) return;
+          ackHandled = true;
+          window.clearTimeout(ackTimer);
           if (!res.ok) {
             onToast(res.error || 'Failed to join room');
             cleanupRoom();
@@ -642,6 +655,45 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
     } finally {
       setCreatingRoom(false);
     }
+  };
+
+  const handleCreateAndShare = async () => {
+    try {
+      const roomId = `ROOM-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+      const { exportedB64 } = await generateGroupRoomKey();
+      setRoomIdInput(roomId);
+      setRoomKeyInput(exportedB64);
+      const url = `${window.location.origin}/?room=${encodeURIComponent(roomId)}#key=${encodeURIComponent(exportedB64)}`;
+      navigator.clipboard?.writeText(url);
+      setShareOpen(true);
+      onToast(`Created ${roomId} & copied invite link! Pick a contact below or join now.`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Unable to generate encrypted room');
+    }
+  };
+
+  const buildLobbyInviteUrl = () => {
+    if (!roomIdInput || !roomKeyInput) return '';
+    return `${window.location.origin}/?room=${encodeURIComponent(roomIdInput)}#key=${encodeURIComponent(roomKeyInput)}`;
+  };
+
+  const handleCopyLobbyLink = () => {
+    const url = buildLobbyInviteUrl();
+    if (!url) return;
+    navigator.clipboard?.writeText(url);
+    onToast(`Copied invite link for ${roomIdInput}!`);
+  };
+
+  const handleSendLobbyInApp = () => {
+    const target = inAppTarget.trim();
+    const url = buildLobbyInviteUrl();
+    if (!target || !url || !onSendInAppInvite) return;
+    onSendInAppInvite(
+      target,
+      `📹 Join my encrypted AirDial Meet room (${roomIdInput}): ${url}`
+    );
+    setShareOpen(false);
+    setInAppTarget('');
   };
 
   const handleToggleScreenShare = async () => {
@@ -802,9 +854,14 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
             <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>
               Generates a fresh Room ID and client-only AES-256-GCM key. Up to 6 participants over direct WebRTC mesh.
             </p>
-            <button type="button" className="vmn-btn vmn-btn-primary" onClick={handleCreateRoom}>
-              <Plus size={15} /> Create &amp; Join Room
-            </button>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" className="vmn-btn vmn-btn-primary" onClick={handleCreateRoom}>
+                <Plus size={15} /> Create &amp; Join Room
+              </button>
+              <button type="button" className="vmn-btn" onClick={() => void handleCreateAndShare()}>
+                <Share2 size={15} /> Create &amp; Share Link
+              </button>
+            </div>
           </div>
 
           <div className="vmn-card">
@@ -860,6 +917,77 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
               >
                 {joiningRoom ? 'Joining with Video & Audio...' : 'Join Meeting Now'}
               </button>
+              {roomIdInput && roomKeyInput && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4, paddingTop: 8, borderTop: '1px solid rgba(148, 163, 184, 0.2)' }}>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="vmn-btn"
+                      style={{ fontSize: 12, padding: '6px 10px' }}
+                      onClick={handleCopyLobbyLink}
+                    >
+                      <Copy size={13} /> Copy Invite Link
+                    </button>
+                    {onSendInAppInvite && (
+                      <button
+                        type="button"
+                        className="vmn-btn"
+                        style={{ fontSize: 12, padding: '6px 10px' }}
+                        onClick={() => setShareOpen((s) => !s)}
+                      >
+                        <Send size={13} /> Share in Chat
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="vmn-btn"
+                      style={{ fontSize: 12, padding: '6px 10px' }}
+                      onClick={() => {
+                        const url = buildLobbyInviteUrl();
+                        const text = `Join my encrypted AirDial Meet room (${roomIdInput}):\n${url}`;
+                        window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
+                      }}
+                    >
+                      <Share2 size={13} /> WhatsApp
+                    </button>
+                  </div>
+                  {shareOpen && onSendInAppInvite && (
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                      {contacts.length > 0 && (
+                        <select
+                          className="vmn-input"
+                          style={{ flex: 1, minWidth: 160, padding: '6px 10px', fontSize: 12 }}
+                          value={inAppTarget}
+                          onChange={(e) => setInAppTarget(e.target.value)}
+                        >
+                          <option value="">Select a contact...</option>
+                          {contacts.map((c) => (
+                            <option key={c.contactVmnId} value={c.contactVmnId}>
+                              {c.displayName} ({c.contactVmnId})
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      <input
+                        className="vmn-input"
+                        style={{ flex: 1, minWidth: 140, padding: '6px 10px', fontSize: 12 }}
+                        placeholder="Or enter AirDial ID..."
+                        value={inAppTarget}
+                        onChange={(e) => setInAppTarget(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="vmn-btn vmn-btn-primary"
+                        style={{ fontSize: 12, padding: '6px 12px' }}
+                        disabled={!inAppTarget.trim()}
+                        onClick={handleSendLobbyInApp}
+                      >
+                        <Send size={13} /> Send
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </div>
