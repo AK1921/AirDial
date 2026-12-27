@@ -128,7 +128,11 @@ export function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(
     () => (localStorage.getItem('vmn_theme') as 'light' | 'dark') || 'dark'
   );
-  const [pendingRoomInvite, setPendingRoomInvite] = useState<{ roomId: string; roomKey?: string } | null>(() => {
+  const [pendingRoomInvite, setPendingRoomInvite] = useState<{
+    roomId: string;
+    roomKey?: string;
+    autoJoin?: boolean;
+  } | null>(() => {
     const params = new URLSearchParams(window.location.search);
     const roomParam = params.get('room');
     if (!roomParam) return null;
@@ -2085,6 +2089,10 @@ export function App() {
                   }
                 }}
                 onSendMessage={handleSendMessage}
+                onJoinMeetRoom={(roomId, roomKey) => {
+                  setPendingRoomInvite({ roomId, roomKey, autoJoin: true });
+                  setActiveTab('rooms');
+                }}
                 onNotify={showToast}
               />
             )}
@@ -2095,6 +2103,10 @@ export function App() {
                 onToast={showToast}
                 initialRoomId={pendingRoomInvite?.roomId}
                 initialRoomKey={pendingRoomInvite?.roomKey}
+                autoJoin={pendingRoomInvite?.autoJoin}
+                onAutoJoinHandled={() =>
+                  setPendingRoomInvite((p) => (p ? { ...p, autoJoin: false } : null))
+                }
                 contacts={contacts
                   .filter((c) => c.status === 'accepted')
                   .map((c) => ({

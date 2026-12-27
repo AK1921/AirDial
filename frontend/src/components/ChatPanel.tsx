@@ -53,6 +53,7 @@ interface ChatPanelProps {
   onEditMessage?: (messageId: string, newText: string) => void;
   onDeleteMessage?: (messageId: string) => void;
   onPinMessage?: (messageId: string, pinned: boolean) => void;
+  onJoinMeetRoom?: (roomId: string, roomKey: string) => void;
   onSendMessage: (opts: {
     text: string;
     messageType?: MessageItem['messageType'];
@@ -78,6 +79,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   onEditMessage,
   onDeleteMessage,
   onPinMessage,
+  onJoinMeetRoom,
   onSendMessage,
   onNotify,
 }) => {
@@ -505,9 +507,37 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     </div>
                   </div>
                 ) : (
-                  <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-                    {m.encryptedPayload}
-                  </div>
+                  (() => {
+                    const meetMatch = m.encryptedPayload.match(
+                      /[?&]room=([A-Z0-9_-]+)(?:[^#\s]*)#key=([A-Za-z0-9_-]+)/i
+                    );
+                    if (meetMatch && onJoinMeetRoom) {
+                      const [, roomId, roomKey] = meetMatch;
+                      return (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 13 }}>
+                            <Video size={15} /> Encrypted Meet Invite ({roomId.toUpperCase()})
+                          </div>
+                          <div style={{ fontSize: 12, opacity: 0.85 }}>
+                            Tap below to join live with video &amp; audio.
+                          </div>
+                          <button
+                            type="button"
+                            className="vmn-btn vmn-btn-primary"
+                            style={{ padding: '7px 12px', fontSize: 12, alignSelf: 'flex-start' }}
+                            onClick={() => onJoinMeetRoom(roomId.toUpperCase(), roomKey)}
+                          >
+                            <Video size={14} /> Join Meet Now
+                          </button>
+                        </div>
+                      );
+                    }
+                    return (
+                      <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                        {m.encryptedPayload}
+                      </div>
+                    );
+                  })()
                 )}
 
                 {Object.keys(reactionCounts).length > 0 && (

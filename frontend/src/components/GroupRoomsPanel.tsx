@@ -56,6 +56,8 @@ interface GroupRoomsPanelProps {
   onToast: (msg: string) => void;
   initialRoomId?: string;
   initialRoomKey?: string;
+  autoJoin?: boolean;
+  onAutoJoinHandled?: () => void;
   contacts?: Array<{ contactVmnId: string; displayName: string }>;
   onSendInAppInvite?: (targetVmnId: string, inviteText: string) => void;
   onMeetingEnded?: (call: CallRecordItem) => void;
@@ -115,6 +117,8 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
   onToast,
   initialRoomId,
   initialRoomKey,
+  autoJoin = false,
+  onAutoJoinHandled,
   contacts = [],
   onSendInAppInvite,
   onMeetingEnded,
@@ -135,6 +139,9 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
   const [shareOpen, setShareOpen] = useState(false);
   const [inAppTarget, setInAppTarget] = useState('');
   const [creatingRoom, setCreatingRoom] = useState(false);
+  const [joiningRoom, setJoiningRoom] = useState(false);
+  const [joinWithMic, setJoinWithMic] = useState(true);
+  const [joinWithCam, setJoinWithCam] = useState(true);
   const [captionsOn, setCaptionsOn] = useState(false);
   const [transcriptSegments, setTranscriptSegments] = useState<TranscriptSegment[]>([]);
   const [meetingNotes, setMeetingNotes] = useState('');
@@ -175,7 +182,12 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
   useEffect(() => {
     if (initialRoomId) setRoomIdInput(initialRoomId);
     if (initialRoomKey) setRoomKeyInput(initialRoomKey);
-  }, [initialRoomId, initialRoomKey]);
+    if (autoJoin && initialRoomId && initialRoomKey && !activeRoomId) {
+      onAutoJoinHandled?.();
+      void joinOrCreate(initialRoomId, initialRoomKey);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialRoomId, initialRoomKey, autoJoin]);
 
   useEffect(() => {
     if (!activeRoomId || !localVideoRef.current) return;
@@ -541,6 +553,8 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
       onToast('Socket.IO offline — reconnect before joining a room');
       return;
     }
+    if (joiningRoom) return;
+    setJoiningRoom(true);
     try {
       const key = await importGroupRoomKey(keyB64);
       roomKeyRef.current = key;
@@ -557,10 +571,15 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
       if (navigator.mediaDevices?.getUserMedia) {
         try {
           stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
-          setCamOn(true);
+          stream.getAudioTracks().forEach((t) => (t.enabled = joinWithMic));
+          stream.getVideoTracks().forEach((t) => (t.enabled = joinWithCam));
+          setMuted(!joinWithMic);
+          setCamOn(joinWithCam);
         } catch {
           try {
             stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+            stream.getAudioTracks().forEach((t) => (t.enabled = joinWithMic));
+            setMuted(!joinWithMic);
             setCamOn(false);
             onToast('Camera unavailable — joined room with audio only');
           } catch {
@@ -595,10 +614,12 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
             }))
           );
           onToast(`Joined encrypted room ${roomId}`);
+          setJoiningRoom(false);
         }
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not join encrypted room');
+      setJoiningRoom(false);
       cleanupRoom();
     }
   };
@@ -793,9 +814,19 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <input
                 className="vmn-input"
-                placeholder="Room ID (e.g. ROOM-AB12CD)"
+                placeholder="Paste invite link OR Room ID (e.g. ROOM-AB12CD)"
                 value={roomIdInput}
-                onChange={(e) => setRoomIdInput(e.target.value.trim())}
+                onChange={(e) => {
+                  const raw = e.target.value.trim();
+                  const match = raw.match(/[?&]room=([A-Z0-9_-]+)(?:[^#\s]*)#key=([A-Za-z0-9_-]+)/i);
+                  if (match) {
+                    setRoomIdInput(match[1].toUpperCase());
+                    setRoomKeyInput(match[2]);
+                    onToast(`Loaded invite for ${match[1].toUpperCase()}`);
+                  } else {
+                    setRoomIdInput(raw);
+                  }
+                }}
               />
               <input
                 className="vmn-input"
@@ -803,13 +834,31 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
                 value={roomKeyInput}
                 onChange={(e) => setRoomKeyInput(e.target.value.trim())}
               />
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className={`vmn-btn ${!joinWithMic ? 'vmn-btn-danger' : ''}`}
+                  style={{ fontSize: 12, padding: '6px 10px' }}
+                  onClick={() => setJoinWithMic((m) => !m)}
+                >
+                  {joinWithMic ? <Mic size={13} /> : <MicOff size={13} />} {joinWithMic ? 'Mic On' : 'Mic Off'}
+                </button>
+                <button
+                  type="button"
+                  className={`vmn-btn ${!joinWithCam ? 'vmn-btn-danger' : ''}`}
+                  style={{ fontSize: 12, padding: '6px 10px' }}
+                  onClick={() => setJoinWithCam((c) => !c)}
+                >
+                  {joinWithCam ? <Video size={13} /> : <VideoOff size={13} />} {joinWithCam ? 'Camera On' : 'Camera Off'}
+                </button>
+              </div>
               <button
                 type="button"
                 className="vmn-btn vmn-btn-primary"
-                disabled={!roomIdInput || !roomKeyInput}
+                disabled={!roomIdInput || !roomKeyInput || joiningRoom}
                 onClick={() => joinOrCreate(roomIdInput, roomKeyInput)}
               >
-                Join Meeting Now
+                {joiningRoom ? 'Joining with Video & Audio...' : 'Join Meeting Now'}
               </button>
             </div>
           </div>
@@ -1012,6 +1061,30 @@ export const GroupRoomsPanel: React.FC<GroupRoomsPanelProps> = ({
           {peers.map((p) => (
             <RemoteTileMedia key={p.socketId} stream={p.stream} label={p.vmnId} />
           ))}
+
+          {peers.length === 0 && (
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'center',
+                alignItems: 'center',
+                textAlign: 'center',
+                padding: 20,
+                borderRadius: 16,
+                border: '1px dashed rgba(148, 163, 184, 0.35)',
+                background: 'rgba(15, 23, 42, 0.45)',
+                minHeight: 180,
+                gap: 8,
+              }}
+            >
+              <Users size={24} style={{ color: '#38bdf8' }} />
+              <strong style={{ fontSize: 14, color: '#f8fafc' }}>Waiting for others to join</strong>
+              <span style={{ fontSize: 12, color: '#94a3b8', maxWidth: 260 }}>
+                Use <strong>Copy Link</strong>, <strong>WhatsApp</strong>, or <strong>Send in App</strong> above to invite participants.
+              </span>
+            </div>
+          )}
 
           {latestCaption && (
             <div
